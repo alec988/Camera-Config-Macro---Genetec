@@ -32,7 +32,6 @@ using Genetec.Sdk.Entities.Video.HardwareSpecific.Hanwha;
 using Genetec.Sdk.Queries;
 using Genetec.Sdk.Scripting;
 
-[MacroParameters()]
 public class CameraConfigMacro : UserMacro
 {
     // ---- Macro parameter ---------------------------------------------------
@@ -53,10 +52,10 @@ public class CameraConfigMacro : UserMacro
 
         try
         {
-            Directory.CreateDirectory(RootFolder);
-            string logFolder = Path.Combine(RootFolder, LogFolderName);
-            Directory.CreateDirectory(logFolder);
-            string logPath = Path.Combine(logFolder,
+            System.IO.Directory.CreateDirectory(RootFolder);
+            string logFolder = System.IO.Path.Combine(RootFolder, LogFolderName);
+            System.IO.Directory.CreateDirectory(logFolder);
+            string logPath = System.IO.Path.Combine(logFolder,
                 "CameraConfig_" + DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture) + "_" + m_mode + ".log");
             m_log = new StreamWriter(logPath, false, Encoding.UTF8);
             m_log.AutoFlush = true;
@@ -69,15 +68,15 @@ public class CameraConfigMacro : UserMacro
 
         try
         {
-            Log("Camera configuration macro started. Mode: " + m_mode);
-            Run();
-            Log("");
-            Log(string.Format("Done. Changed: {0}  Unchanged: {1}  Failed: {2}  Skipped: {3}",
+            WriteLog("Camera configuration macro started. Mode: " + m_mode);
+            RunMacro();
+            WriteLog("");
+            WriteLog(string.Format("Done. Changed: {0}  Unchanged: {1}  Failed: {2}  Skipped: {3}",
                 m_changed, m_unchanged, m_failed, m_skipped));
         }
         catch (Exception ex)
         {
-            Log("FATAL: " + ex);
+            WriteLog("FATAL: " + ex);
         }
     }
 
@@ -94,26 +93,26 @@ public class CameraConfigMacro : UserMacro
     // Main flow
     // =========================================================================
 
-    private void Run()
+    private void RunMacro()
     {
-        string templatesPath = Path.Combine(RootFolder, TemplatesFileName);
-        if (!File.Exists(templatesPath))
+        string templatesPath = System.IO.Path.Combine(RootFolder, TemplatesFileName);
+        if (!System.IO.File.Exists(templatesPath))
         {
-            Log("No " + TemplatesFileName + " in " + RootFolder + ". Copy config/templates.xml from the repository there. Nothing to do.");
+            WriteLog("No " + TemplatesFileName + " in " + RootFolder + ". Copy config/templates.xml from the repository there. Nothing to do.");
             return;
         }
 
         TemplateSet templates = TemplateSet.Load(templatesPath);
-        Log("Loaded templates: " + string.Join(", ", templates.Templates.Keys.ToArray()));
+        WriteLog("Loaded templates: " + string.Join(", ", templates.Templates.Keys.ToArray()));
 
-        List<string> inputFiles = Directory.GetFiles(RootFolder, "*.xml")
-            .Where(f => !string.Equals(Path.GetFileName(f), TemplatesFileName, StringComparison.OrdinalIgnoreCase))
+        List<string> inputFiles = System.IO.Directory.GetFiles(RootFolder, "*.xml")
+            .Where(f => !string.Equals(System.IO.Path.GetFileName(f), TemplatesFileName, StringComparison.OrdinalIgnoreCase))
             .OrderBy(f => f)
             .ToList();
 
         if (inputFiles.Count == 0)
         {
-            Log("No camera XML files in " + RootFolder + ". Nothing to do.");
+            WriteLog("No camera XML files in " + RootFolder + ". Nothing to do.");
             return;
         }
 
@@ -126,16 +125,16 @@ public class CameraConfigMacro : UserMacro
 
         if (templates.ArchiverCleanupDays.HasValue)
         {
-            Log("");
-            Log("ARCHIVERS: standard says automatic cleanup = " + templates.ArchiverCleanupDays.Value +
+            WriteLog("");
+            WriteLog("ARCHIVERS: standard says automatic cleanup = " + templates.ArchiverCleanupDays.Value +
                 " days. Not applied by this version; set it on each Archiver role in Config Tool.");
         }
     }
 
     private void ProcessFile(string path, TemplateSet templates)
     {
-        Log("");
-        Log("==== File: " + Path.GetFileName(path));
+        WriteLog("");
+        WriteLog("==== File: " + System.IO.Path.GetFileName(path));
 
         XmlDocument doc = new XmlDocument();
         try
@@ -144,14 +143,14 @@ public class CameraConfigMacro : UserMacro
         }
         catch (Exception ex)
         {
-            Log("  Could not read XML: " + ex.Message);
+            WriteLog("  Could not read XML: " + ex.Message);
             m_skipped++;
             return;
         }
 
         if (doc.DocumentElement == null || doc.DocumentElement.Name != "CameraTemplateBatch")
         {
-            Log("  Not a CameraTemplateBatch file. Skipped.");
+            WriteLog("  Not a CameraTemplateBatch file. Skipped.");
             m_skipped++;
             return;
         }
@@ -162,20 +161,20 @@ public class CameraConfigMacro : UserMacro
             XmlElement match = camElement.SelectSingleNode("Match") as XmlElement;
             if (match == null)
             {
-                Log("  Camera entry without <Match>. Skipped.");
+                WriteLog("  Camera entry without <Match>. Skipped.");
                 m_skipped++;
                 continue;
             }
 
             string name = match.GetAttribute("name");
             string ip = match.GetAttribute("ipAddress");
-            Log("");
-            Log("-- Camera '" + name + "' (template " + flag + ", IP " + ip + ")");
+            WriteLog("");
+            WriteLog("-- Camera '" + name + "' (template " + flag + ", IP " + ip + ")");
 
             Template template;
             if (!templates.Templates.TryGetValue(flag ?? "", out template))
             {
-                Log("   No template named '" + flag + "' in templates.xml. Skipped.");
+                WriteLog("   No template named '" + flag + "' in templates.xml. Skipped.");
                 m_skipped++;
                 continue;
             }
@@ -193,7 +192,7 @@ public class CameraConfigMacro : UserMacro
             }
             catch (Exception ex)
             {
-                Log("   FAILED: " + ex.Message);
+                WriteLog("   FAILED: " + ex.Message);
                 m_failed++;
             }
         }
@@ -221,7 +220,7 @@ public class CameraConfigMacro : UserMacro
             query.Page++;
         } while (args.Data.Rows.Count >= query.PageSize);
 
-        Log("Loaded " + total + " cameras from Security Center.");
+        WriteLog("Loaded " + total + " cameras from Security Center.");
     }
 
     private Camera FindCamera(string name, string ip)
@@ -232,7 +231,7 @@ public class CameraConfigMacro : UserMacro
 
         if (byName.Count == 0)
         {
-            Log("   Not found in Security Center by name. Skipped.");
+            WriteLog("   Not found in Security Center by name. Skipped.");
             return null;
         }
 
@@ -245,7 +244,7 @@ public class CameraConfigMacro : UserMacro
             {
                 return byIp[0];
             }
-            Log("   " + byName.Count + " cameras share this name and the IP doesn't single one out. Skipped.");
+            WriteLog("   " + byName.Count + " cameras share this name and the IP doesn't single one out. Skipped.");
             return null;
         }
 
@@ -253,7 +252,7 @@ public class CameraConfigMacro : UserMacro
         string unitIp = GetUnitIp(camera);
         if (!string.IsNullOrEmpty(ip) && !string.Equals(unitIp, ip, StringComparison.OrdinalIgnoreCase))
         {
-            Log("   Name matches but unit IP is " + (unitIp ?? "unknown") + ", XML says " + ip + ". Skipped to be safe.");
+            WriteLog("   Name matches but unit IP is " + (unitIp ?? "unknown") + ", XML says " + ip + ". Skipped to be safe.");
             return null;
         }
         return camera;
@@ -282,7 +281,7 @@ public class CameraConfigMacro : UserMacro
     {
         VideoUnit unit = GetUnit(camera);
         string manufacturer = unit != null ? unit.Manufacturer : "";
-        Log("   Unit: " + (unit != null ? unit.Name : "(none)") + ", " + manufacturer + " " + (unit != null ? unit.Model : ""));
+        WriteLog("   Unit: " + (unit != null ? unit.Name : "(none)") + ", " + manufacturer + " " + (unit != null ? unit.Model : ""));
 
         List<VideoStream> streams = GetStreams(camera);
         VideoStream primary = PickPrimary(camera, streams);
@@ -302,13 +301,13 @@ public class CameraConfigMacro : UserMacro
 
         if (primaryTemplate != null)
         {
-            if (primary == null) { Log("   No primary (recording) stream found."); m_skipped++; }
+            if (primary == null) { WriteLog("   No primary (recording) stream found."); m_skipped++; }
             else ApplyStream("Primary", primary, primaryTemplate, cameraMax);
         }
 
         if (secondaryTemplate != null)
         {
-            if (secondary == null) { Log("   Camera has no second stream. Secondary settings skipped."); m_skipped++; }
+            if (secondary == null) { WriteLog("   Camera has no second stream. Secondary settings skipped."); m_skipped++; }
             else ApplyStream("Secondary", secondary, secondaryTemplate, cameraMax);
         }
 
@@ -353,12 +352,12 @@ public class CameraConfigMacro : UserMacro
 
     private void ApplyStream(string role, VideoStream stream, StreamTemplate t, Resolution cameraMax)
     {
-        Log("   " + role + " stream: " + stream.Name + " (codec " + stream.VideoCompressionAlgorithm + ")");
+        WriteLog("   " + role + " stream: " + stream.Name + " (codec " + stream.VideoCompressionAlgorithm + ")");
 
         List<VideoCompressionConfiguration> configs = stream.VideoCompressions.ToList();
         if (configs.Count == 0)
         {
-            Log("     No video configuration on this stream. Skipped.");
+            WriteLog("     No video configuration on this stream. Skipped.");
             m_skipped++;
             return;
         }
@@ -375,7 +374,7 @@ public class CameraConfigMacro : UserMacro
             targetRes = t.Resolution;
             if (cameraMax != null && targetRes.Pixels > cameraMax.Pixels)
             {
-                Log("     Resolution target " + targetRes + " is above the camera's current max " + cameraMax + "; capped at " + cameraMax + ".");
+                WriteLog("     Resolution target " + targetRes + " is above the camera's current max " + cameraMax + "; capped at " + cameraMax + ".");
                 targetRes = cameraMax;
             }
         }
@@ -399,26 +398,26 @@ public class CameraConfigMacro : UserMacro
             if (targetBitRate.HasValue) AddIfDifferent(changes, c, "BitRate", targetBitRate.Value);
             if (t.KeyFrameInterval.HasValue) AddIfDifferent(changes, c, "KeyframeInterval", t.KeyFrameInterval.Value);
 
-            Log(label + "Current: " + Describe(c));
+            WriteLog(label + "Current: " + Describe(c));
             if (t.KeyFrameUnit != null)
             {
-                Log(label + "Key frame unit: target " + t.KeyFrameUnit + " (checked in Apply if the SDK exposes a unit property).");
+                WriteLog(label + "Key frame unit: target " + t.KeyFrameUnit + " (checked in Apply if the SDK exposes a unit property).");
             }
             if (t.ConstantBitRate.HasValue)
             {
-                Log(label + "Constant bit rate: target " + (t.ConstantBitRate.Value ? "On" : "Off") + ". Not applied by this version.");
+                WriteLog(label + "Constant bit rate: target " + (t.ConstantBitRate.Value ? "On" : "Off") + ". Not applied by this version.");
             }
 
             if (changes.Count == 0)
             {
-                Log(label + "Already matches the template.");
+                WriteLog(label + "Already matches the template.");
                 m_unchanged++;
                 continue;
             }
 
             foreach (Change ch in changes)
             {
-                Log(label + ch.Property + ": " + ch.From + " -> " + ch.To);
+                WriteLog(label + ch.Property + ": " + ch.From + " -> " + ch.To);
             }
 
             if (m_mode != "Apply")
@@ -431,11 +430,11 @@ public class CameraConfigMacro : UserMacro
 
         if (t.Usages.Count > 0)
         {
-            Log("     Stream usage target: " + string.Join("/", t.Usages.ToArray()) + ". Not applied by this version.");
+            WriteLog("     Stream usage target: " + string.Join("/", t.Usages.ToArray()) + ". Not applied by this version.");
         }
         if (t.NetworkSetting != null)
         {
-            Log("     Network setting target: " + t.NetworkSetting + ". Not applied by this version.");
+            WriteLog("     Network setting target: " + t.NetworkSetting + ". Not applied by this version.");
         }
     }
 
@@ -455,12 +454,12 @@ public class CameraConfigMacro : UserMacro
         HardwareSpecificCapabilities caps = camera.HardwareCapabilities;
         if (config == null)
         {
-            Log("   Hardware settings: none exposed for this camera (codec / WiseStream / ZipStream not checked).");
+            WriteLog("   Hardware settings: none exposed for this camera (codec / WiseStream / ZipStream not checked).");
             return;
         }
 
         List<Change> changes = new List<Change>();
-        List<Action> writes = new List<Action>();
+        List<System.Action> writes = new List<System.Action>();
 
         // ---- Codec: the standard says set all streams to H.264.
         string targetCodec = primaryTemplate != null ? primaryTemplate.Codec : null;
@@ -475,7 +474,7 @@ public class CameraConfigMacro : UserMacro
                 object current = codecs.GetValue(i);
                 if (CodecMatches(current, targetCodec))
                 {
-                    Log("   Hardware stream " + (i + 1) + " codec: " + current + " (already " + targetCodec + ")");
+                    WriteLog("   Hardware stream " + (i + 1) + " codec: " + current + " (already " + targetCodec + ")");
                     continue;
                 }
                 object target = null;
@@ -492,7 +491,7 @@ public class CameraConfigMacro : UserMacro
                 }
                 if (target == null)
                 {
-                    Log("   Hardware stream " + (i + 1) + " codec: " + current + ", target " + targetCodec + " is not offered for this stream. Skipped.");
+                    WriteLog("   Hardware stream " + (i + 1) + " codec: " + current + ", target " + targetCodec + " is not offered for this stream. Skipped.");
                     m_skipped++;
                     continue;
                 }
@@ -511,7 +510,7 @@ public class CameraConfigMacro : UserMacro
         {
             if (hanwhaCaps == null || hanwha == null || !hanwhaCaps.WiseStreamSupported)
             {
-                Log("   WiseStream: not supported by this camera. Skipped.");
+                WriteLog("   WiseStream: not supported by this camera. Skipped.");
             }
             else
             {
@@ -527,7 +526,7 @@ public class CameraConfigMacro : UserMacro
                 .FirstOrDefault(p => p.Name.IndexOf("ZipStream", StringComparison.OrdinalIgnoreCase) >= 0 && p.PropertyType.IsEnum);
             if (!(config is AxisCameraConfiguration) || zipProp == null)
             {
-                Log("   ZipStream: not exposed for this camera. Skipped (run Discover to check).");
+                WriteLog("   ZipStream: not exposed for this camera. Skipped (run Discover to check).");
                 m_skipped++;
             }
             else
@@ -542,7 +541,7 @@ public class CameraConfigMacro : UserMacro
         }
         foreach (Change ch in changes)
         {
-            Log("   " + ch.Property + ": " + ch.From + " -> " + ch.To);
+            WriteLog("   " + ch.Property + ": " + ch.From + " -> " + ch.To);
         }
         if (m_mode != "Apply")
         {
@@ -554,7 +553,7 @@ public class CameraConfigMacro : UserMacro
         {
             Sdk.TransactionManager.ExecuteTransaction(delegate
             {
-                foreach (Action w in writes) w();
+                foreach (System.Action w in writes) w();
                 MethodInfo save = camera.GetType().GetMethods(BindingFlags.Public | BindingFlags.Instance)
                     .FirstOrDefault(m => m.Name.StartsWith("Set") && m.Name.IndexOf("HardwareConfiguration", StringComparison.OrdinalIgnoreCase) >= 0
                                          && m.GetParameters().Length == 1
@@ -572,19 +571,19 @@ public class CameraConfigMacro : UserMacro
         }
         catch (Exception ex)
         {
-            Log("   Hardware settings FAILED to write: " + (ex.InnerException ?? ex).Message);
+            WriteLog("   Hardware settings FAILED to write: " + (ex.InnerException ?? ex).Message);
             m_failed++;
             return;
         }
-        Log("   Hardware settings: " + saveNote);
+        WriteLog("   Hardware settings: " + saveNote);
 
         // Read back.
         HardwareSpecificConfiguration after = camera.GetHardwareConfiguration();
-        Log("   Hardware settings after: codecs [" + FormatValue(after != null ? after.CodecConfig : null).Trim('[', ']') + "]"
+        WriteLog("   Hardware settings after: codecs [" + FormatValue(after != null ? after.CodecConfig : null).Trim('[', ']') + "]"
             + (after is HanwhaCameraConfiguration ? ", WiseStream " + ((HanwhaCameraConfiguration)after).WiseStreamMode : ""));
         bool ok = after != null && changes.All(ch => VerifyHardwareChange(after, ch));
-        if (ok) { Log("   Hardware settings changed."); m_changed++; }
-        else { Log("   Hardware settings NOT ACCEPTED (see values above)."); m_failed++; }
+        if (ok) { WriteLog("   Hardware settings changed."); m_changed++; }
+        else { WriteLog("   Hardware settings NOT ACCEPTED (see values above)."); m_failed++; }
     }
 
     private bool VerifyHardwareChange(HardwareSpecificConfiguration after, Change ch)
@@ -598,32 +597,32 @@ public class CameraConfigMacro : UserMacro
         return now != null && Equals(now, ch.To);
     }
 
-    private void AddEnumChange(List<Change> changes, List<Action> writes, object config, string property, string wanted, string label)
+    private void AddEnumChange(List<Change> changes, List<System.Action> writes, object config, string property, string wanted, string label)
     {
         PropertyInfo p = FindProperty(config, property);
         object current = p != null ? p.GetValue(config, null) : null;
         if (p == null || current == null || !p.PropertyType.IsEnum)
         {
-            Log("   " + label + ": property not found. Skipped.");
+            WriteLog("   " + label + ": property not found. Skipped.");
             m_skipped++;
             return;
         }
         string name = Enum.GetNames(p.PropertyType).FirstOrDefault(n => n.IndexOf(wanted, StringComparison.OrdinalIgnoreCase) >= 0);
         if (name == null)
         {
-            Log("   " + label + ": no '" + wanted + "' option (options: " + string.Join(", ", Enum.GetNames(p.PropertyType)) + "). Skipped.");
+            WriteLog("   " + label + ": no '" + wanted + "' option (options: " + string.Join(", ", Enum.GetNames(p.PropertyType)) + "). Skipped.");
             m_skipped++;
             return;
         }
         object target = Enum.Parse(p.PropertyType, name);
         if (Equals(current, target))
         {
-            Log("   " + label + ": already " + current);
+            WriteLog("   " + label + ": already " + current);
             return;
         }
         if (!p.CanWrite)
         {
-            Log("   " + label + ": " + current + " -> " + target + ", but the property is read-only in the SDK. Skipped.");
+            WriteLog("   " + label + ": " + current + " -> " + target + ", but the property is read-only in the SDK. Skipped.");
             m_skipped++;
             return;
         }
@@ -654,7 +653,7 @@ public class CameraConfigMacro : UserMacro
         object current = ReadProperty(config, property);
         if (current == null)
         {
-            Log("     (" + property + " not found on this SDK object)");
+            WriteLog("     (" + property + " not found on this SDK object)");
             return;
         }
         int currentInt;
@@ -702,12 +701,12 @@ public class CameraConfigMacro : UserMacro
         }
         catch (Exception ex)
         {
-            Log(label + "FAILED to write: " + ex.Message);
+            WriteLog(label + "FAILED to write: " + ex.Message);
             m_failed++;
             return;
         }
 
-        foreach (string n in notes) Log(label + "note: " + n);
+        foreach (string n in notes) WriteLog(label + "note: " + n);
 
         // Read back from a fresh copy of the stream.
         VideoStream fresh = Sdk.GetEntity(stream.Guid) as VideoStream;
@@ -716,7 +715,7 @@ public class CameraConfigMacro : UserMacro
             : null;
         if (after == null)
         {
-            Log(label + "Could not read the stream back to verify.");
+            WriteLog(label + "Could not read the stream back to verify.");
             m_failed++;
             return;
         }
@@ -729,11 +728,11 @@ public class CameraConfigMacro : UserMacro
             if (!ok)
             {
                 allOk = false;
-                Log(label + "NOT ACCEPTED: " + ch.Property + " is " + (now ?? "unknown") + " after write (wanted " + ch.To + ").");
+                WriteLog(label + "NOT ACCEPTED: " + ch.Property + " is " + (now ?? "unknown") + " after write (wanted " + ch.To + ").");
             }
         }
-        Log(label + "After: " + Describe(after));
-        if (allOk) { Log(label + "Changed."); m_changed++; }
+        WriteLog(label + "After: " + Describe(after));
+        if (allOk) { WriteLog(label + "Changed."); m_changed++; }
         else m_failed++;
     }
 
@@ -765,7 +764,7 @@ public class CameraConfigMacro : UserMacro
         if (hwConfig != null) DumpObject("Camera.GetHardwareConfiguration()", hwConfig, 1);
         foreach (VideoStream s in streams)
         {
-            Log("   Stream usages: " + UsagesOf(camera, s));
+            WriteLog("   Stream usages: " + UsagesOf(camera, s));
             DumpObject("VideoStream " + s.Name, s, 0);
             int i = 0;
             foreach (VideoCompressionConfiguration c in s.VideoCompressions)
@@ -784,21 +783,21 @@ public class CameraConfigMacro : UserMacro
     private void DumpObject(string title, object obj, int depth)
     {
         Type type = obj.GetType();
-        Log("   ---- " + title + " (" + type.FullName + ")");
+        WriteLog("   ---- " + title + " (" + type.FullName + ")");
         foreach (PropertyInfo p in type.GetProperties(BindingFlags.Public | BindingFlags.Instance).OrderBy(p => p.Name))
         {
             if (p.GetIndexParameters().Length > 0) continue;
             string value;
             try { value = FormatValue(p.GetValue(obj, null)); }
             catch (Exception ex) { value = "<error: " + (ex.InnerException ?? ex).Message + ">"; }
-            Log("     " + Mark(p.Name) + p.Name + " : " + p.PropertyType.Name + (p.CanWrite ? " [writable]" : "") + " = " + value);
+            WriteLog("     " + Mark(p.Name) + p.Name + " : " + p.PropertyType.Name + (p.CanWrite ? " [writable]" : "") + " = " + value);
         }
         foreach (MethodInfo m in type.GetMethods(BindingFlags.Public | BindingFlags.Instance)
                      .Where(m => !m.IsSpecialName && m.DeclaringType != typeof(object))
                      .OrderBy(m => m.Name))
         {
             string args = string.Join(", ", m.GetParameters().Select(a => a.ParameterType.Name + " " + a.Name).ToArray());
-            Log("     " + Mark(m.Name) + m.Name + "(" + args + ") : " + m.ReturnType.Name);
+            WriteLog("     " + Mark(m.Name) + m.Name + "(" + args + ") : " + m.ReturnType.Name);
         }
     }
 
@@ -881,7 +880,7 @@ public class CameraConfigMacro : UserMacro
     // Logging and small types
     // =========================================================================
 
-    private void Log(string line)
+    private void WriteLog(string line)
     {
         if (m_log != null)
         {
