@@ -25,16 +25,20 @@ Genetec VMS configuration standard to each camera.
 - **DryRun** (default): changes nothing. Logs current vs target for each setting.
 - **Apply**: writes the settings the macro supports, reads them back and logs changed / not accepted.
 
-## What version 1 applies
+## What the macro applies
 
-| Setting | Status |
+Only cameras listed in the XML (matched by name and unit IP) are changed. All other cameras are ignored.
+
+| Setting | How |
 | --- | --- |
-| Frame rate, image quality, max bit rate, key frame interval, resolution (per stream) | Applied; read back to verify |
-| Codec (all streams H.264) | Applied via hardware configuration if the stream offers H.264 |
-| WiseStream = Medium (Hanwha, when supported) | Applied via hardware configuration |
-| ZipStream = Medium (Axis) | Applied only if the SDK exposes a ZipStream property |
-| Stream usage, network setting (RTSP over TCP), constant bit rate | Logged only |
+| Codec: every hardware stream to H.264, where the stream offers it and within the camera's H.264 stream limit | `Camera.SetHardwareConfiguration` |
+| WiseStream = Medium (Hanwha, when supported) | `Camera.SetHardwareConfiguration` |
+| ZipStream = Medium (Axis) | Only if the SDK exposes a ZipStream property |
+| Stream usage: "H.264 - 1" = Recording + High resolution, "H.264 - 2" = Live + Low resolution + Remote | `Camera.SetStreamUsage` |
+| Resolution: primary = highest supported, secondary = closest to 1920x1080 | `VideoStream.SetResolution` with the stream's `SupportedResolutions` |
+| Frame rate, constant bit rate off, max bit rate by resolution tier, key frame interval (images) | `VideoStream.Set...` methods |
+| Image quality | Property set, then read back (no Set method in the SDK) |
+| Network setting: RTSP over TCP | `VideoStream.PreferredConnectionType` |
 | Archiver automatic cleanup (30 days) | Logged only |
 
-Resolution rule for now: a camera's current primary resolution is treated as its maximum,
-so targets above it are capped.
+Apply mode reads every change back and logs any value Security Center didn't accept.

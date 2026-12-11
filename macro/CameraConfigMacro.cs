@@ -5,9 +5,8 @@
 // flag (C:\CameraConfig\templates.xml), and logs or applies the changes.
 //
 // Mode parameter (set it on the macro's Default parameters in Config Tool):
-//   Discover - changes nothing. Logs the SDK properties and methods of each
-//              matched camera, its streams and its video unit, so we can find
-//              supported resolutions, WiseStream, codec and network settings.
+//   Discover - changes nothing. Logs each matched camera's streams, codecs,
+//              supported resolutions, network settings and WiseStream.
 //   DryRun   - (default) changes nothing. Logs current vs target for every setting.
 //   Apply    - writes the settings the macro knows how to write, reads them back,
 //              and logs changed / unchanged / failed per setting.
@@ -58,9 +57,9 @@ public class CameraConfigMacro : UserMacro
     // Skip a camera when its video unit's IP doesn't match the IP in the XML.
     private static readonly bool RequireIpMatch = true;
 
-    // Never raise a stream above the camera's current primary resolution
-    // (interim rule until supported resolutions can be read from Security Center).
-    private static readonly bool CapResolutionAtCurrent = true;
+    // Resolutions are picked from each stream's supported list (reported by the camera's driver):
+    // primary = highest supported, secondary = closest to the template value (at or below it if possible).
+    // If a stream reports no list, its resolution is left unchanged.
 
     // Change stream codecs (e.g. H.265 -> H.264) in Apply mode.
     private static readonly bool ApplyCodecChanges = true;
@@ -68,8 +67,21 @@ public class CameraConfigMacro : UserMacro
     // Change WiseStream (Hanwha) / ZipStream (Axis) in Apply mode.
     private static readonly bool ApplyCodecEnhancements = true;
 
-    // Change per-stream video settings (resolution, frame rate, quality, bit rate, key frame) in Apply mode.
+    // Change per-stream video settings (resolution, frame rate, quality, bit rate, key frame, CBR) in Apply mode.
     private static readonly bool ApplyStreamSettings = true;
+
+    // Change which stream is used for Live / Recording / Remote / High and Low resolution.
+    private static readonly bool ApplyStreamUsage = true;
+
+    // Change each stream's network setting (e.g. RTSP over TCP).
+    private static readonly bool ApplyNetworkSetting = true;
+
+    // The standard gives a MAXIMUM bit rate. true = also set the stream's bit rate to that value;
+    // false = only set the maximum allowed bit rate.
+    private static readonly bool AlsoSetTargetBitRate = true;
+
+    // Discover mode: also dump every SDK property and method (long log). false = summary only.
+    private static readonly bool DiscoverFullDump = false;
 
     // Discover mode marks SDK members whose names contain any of these words with "**".
     private static readonly string[] DiscoverKeywords = { "resolution", "wise", "zip", "codec", "compression", "rtsp", "tcp", "transport", "network", "bitrate", "cbr", "vbr", "constant", "keyframe", "enhancement", "capabilit", "supported" };
@@ -83,7 +95,7 @@ public class CameraConfigMacro : UserMacro
 
     private StreamWriter m_log;
     private string m_mode;
-    private int m_changed, m_unchanged, m_failed, m_skipped;
+    private int m_planned, m_changed, m_unchanged, m_failed, m_skipped;
 
     public override void Execute()
     {
@@ -110,8 +122,14 @@ public class CameraConfigMacro : UserMacro
             WriteLog("Camera configuration macro started. Mode: " + m_mode);
             RunMacro();
             WriteLog("");
-            WriteLog(string.Format("Done. Changed: {0}  Unchanged: {1}  Failed: {2}  Skipped: {3}",
-                m_changed, m_unchanged, m_failed, m_skipped));
+            if (m_mode == "Apply")
+                WriteLog(string.Format("Done. Changes applied: {0}  Not accepted: {1}  Skipped: {2}  Already OK: {3} section(s)",
+                    m_changed, m_failed, m_skipped, m_unchanged));
+            else if (m_mode == "DryRun")
+                WriteLog(string.Format("Done (dry run, nothing changed). Changes planned: {0}  Skipped: {1}  Already OK: {2} section(s)",
+                    m_planned, m_skipped, m_unchanged));
+            else
+                WriteLog("Done (discover, nothing changed).");
         }
         catch (Exception ex)
         {
@@ -314,7 +332,23 @@ public class CameraConfigMacro : UserMacro
 
     // =========================================================================
     // Per camera
+    //
+    // SDK calls below were confirmed on Alec's 5.13 system by the Discover run
+    // (VideoStream.SetFrameRate/SetBitRate/SetMaximumAllowedBitRate/SetConstantBitRate/
+    // SetKeyFrameInterval/SetResolution, Camera.SetStreamUsage, Camera.SetHardwareConfiguration,
+    // VideoStream.PreferredConnectionType) and by Genetec's documentation
+    // (VideoCompressionCapabilities.SupportedResolutions).
     // =========================================================================
+
+    // One planned change: what it is, from/to for the log, how to apply it, how to verify it.
+    private class Op
+    {
+        public string What;
+        public string From;
+        public string To;
+        public System.Action Apply;
+        public Func<bool> Check;
+    }
 
     private void ProcessCamera(Camera camera, Template template, TemplateSet templates)
     {
@@ -322,357 +356,568 @@ public class CameraConfigMacro : UserMacro
         string manufacturer = unit != null ? unit.Manufacturer : "";
         WriteLog("   Unit: " + (unit != null ? unit.Name : "(none)") + ", " + manufacturer + " " + (unit != null ? unit.Model : ""));
 
-        List<VideoStream> streams = GetStreams(camera);
-        VideoStream primary = PickPrimary(camera, streams);
-        VideoStream secondary = streams.FirstOrDefault(s => primary == null || s.Guid != primary.Guid);
-
         if (m_mode == "Discover")
         {
-            Discover(camera, unit, streams);
+            Discover(camera, unit);
             return;
         }
 
-        // The current primary resolution is treated as the camera's maximum (interim rule).
-        Resolution cameraMax = primary != null ? CurrentResolution(primary) : null;
+        StreamTemplate primaryT = template.GetStream("Primary");
+        StreamTemplate secondaryT = template.GetStream("Secondary");
 
-        StreamTemplate primaryTemplate = template.GetStream("Primary");
-        StreamTemplate secondaryTemplate = template.GetStream("Secondary");
+        // 1. Hardware settings first (codec per hardware stream, WiseStream/ZipStream),
+        //    because the codec decides which stream entities are active.
+        RunOps("Hardware", PlanHardware(camera, manufacturer, templates, primaryT));
 
-        if (primaryTemplate != null)
-        {
-            if (primary == null) { WriteLog("   No primary (recording) stream found."); m_skipped++; }
-            else ApplyStream("Primary", primary, primaryTemplate, cameraMax);
-        }
+        // 2. Find the streams the standard names ("H.264 - 1", "H.264 - 2").
+        List<VideoStream> all = GetAllStreams(camera);
+        VideoStream primary = primaryT != null ? FindStream(all, primaryT) : null;
+        VideoStream secondary = secondaryT != null ? FindStream(all, secondaryT) : null;
+        if (primaryT != null && primary == null)
+            WriteLog("   Primary stream '" + primaryT.StreamName + "' not found. Streams on this camera: " + StreamNames(all));
+        if (secondaryT != null && secondary == null)
+            WriteLog("   Secondary stream '" + secondaryT.StreamName + "' not found. Streams on this camera: " + StreamNames(all));
 
-        if (secondaryTemplate != null)
-        {
-            if (secondary == null) { WriteLog("   Camera has no second stream. Secondary settings skipped."); m_skipped++; }
-            else ApplyStream("Secondary", secondary, secondaryTemplate, cameraMax);
-        }
+        // 3. Stream usage (which stream is used for Live, Recording, ...).
+        List<Op> usageOps = new List<Op>();
+        if (primary != null) PlanUsages(camera, primary, primaryT, usageOps);
+        if (secondary != null) PlanUsages(camera, secondary, secondaryT, usageOps);
+        RunOps("Stream usage", usageOps);
 
-        ApplyHardwareSettings(camera, manufacturer, templates, primaryTemplate);
+        // 4. Per-stream video settings.
+        if (primary != null) RunOps("Primary " + primary.Name, PlanStream(primary, primaryT));
+        if (secondary != null) RunOps("Secondary " + secondary.Name, PlanStream(secondary, secondaryT));
     }
 
-    private List<VideoStream> GetStreams(Camera camera)
+    // Logs the plan; in Apply mode runs it in one transaction and verifies each change.
+    private void RunOps(string title, List<Op> ops)
     {
-        List<VideoStream> result = new List<VideoStream>();
-        foreach (VideoStreamUsage usage in camera.StreamUsages)
+        if (ops.Count == 0)
         {
-            VideoStream stream = Sdk.GetEntity(usage.Stream) as VideoStream;
-            if (stream != null && !result.Any(s => s.Guid == stream.Guid))
-            {
-                result.Add(stream);
-            }
-        }
-        return result;
-    }
-
-    private VideoStream PickPrimary(Camera camera, List<VideoStream> streams)
-    {
-        foreach (VideoStreamUsage usage in camera.StreamUsages)
-        {
-            if (usage.Usage.ToString().IndexOf("Recording", StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                VideoStream stream = streams.FirstOrDefault(s => s.Guid == usage.Stream);
-                if (stream != null) return stream;
-            }
-        }
-        return streams.FirstOrDefault();
-    }
-
-    private string UsagesOf(Camera camera, VideoStream stream)
-    {
-        return string.Join("/", camera.StreamUsages.Where(u => u.Stream == stream.Guid).Select(u => u.Usage.ToString()).ToArray());
-    }
-
-    // =========================================================================
-    // Per stream
-    // =========================================================================
-
-    private void ApplyStream(string role, VideoStream stream, StreamTemplate t, Resolution cameraMax)
-    {
-        WriteLog("   " + role + " stream: " + stream.Name + " (codec " + stream.VideoCompressionAlgorithm + ")");
-
-        List<VideoCompressionConfiguration> configs = stream.VideoCompressions.ToList();
-        if (configs.Count == 0)
-        {
-            WriteLog("     No video configuration on this stream. Skipped.");
-            m_skipped++;
+            WriteLog("   " + title + ": already matches the standard.");
+            m_unchanged++;
             return;
         }
-
-        // Resolution target.
-        Resolution current = new Resolution(configs[0].ResolutionX, configs[0].ResolutionY);
-        Resolution targetRes = null;
-        if (t.ResolutionIsCurrent)
+        WriteLog("   " + title + ":");
+        foreach (Op op in ops)
         {
-            targetRes = current;
-        }
-        else if (t.Resolution != null)
-        {
-            targetRes = t.Resolution;
-            if (CapResolutionAtCurrent && cameraMax != null && targetRes.Pixels > cameraMax.Pixels)
-            {
-                WriteLog("     Resolution target " + targetRes + " is above the camera's current max " + cameraMax + "; capped at " + cameraMax + ".");
-                targetRes = cameraMax;
-            }
-        }
-
-        // Bit rate tier uses the resolution the stream will end up at.
-        int? targetBitRate = t.MaxBitRateFor(targetRes ?? current);
-
-        for (int i = 0; i < configs.Count; i++)
-        {
-            VideoCompressionConfiguration c = configs[i];
-            string label = configs.Count > 1 ? "     [schedule " + (i + 1) + "] " : "     ";
-
-            List<Change> changes = new List<Change>();
-            if (targetRes != null && (c.ResolutionX != targetRes.Width || c.ResolutionY != targetRes.Height))
-            {
-                changes.Add(new Change("ResolutionX", c.ResolutionX, targetRes.Width));
-                changes.Add(new Change("ResolutionY", c.ResolutionY, targetRes.Height));
-            }
-            if (t.FrameRate.HasValue) AddIfDifferent(changes, c, "FrameRate", t.FrameRate.Value);
-            if (t.ImageQuality.HasValue) AddIfDifferent(changes, c, "ImageQuality", t.ImageQuality.Value);
-            if (targetBitRate.HasValue) AddIfDifferent(changes, c, "BitRate", targetBitRate.Value);
-            if (t.KeyFrameInterval.HasValue) AddIfDifferent(changes, c, "KeyframeInterval", t.KeyFrameInterval.Value);
-
-            WriteLog(label + "Current: " + Describe(c));
-            if (t.KeyFrameUnit != null)
-            {
-                WriteLog(label + "Key frame unit: target " + t.KeyFrameUnit + " (checked in Apply if the SDK exposes a unit property).");
-            }
-            if (t.ConstantBitRate.HasValue)
-            {
-                WriteLog(label + "Constant bit rate: target " + (t.ConstantBitRate.Value ? "On" : "Off") + ". Not applied by this version.");
-            }
-
-            if (changes.Count == 0)
-            {
-                WriteLog(label + "Already matches the template.");
-                m_unchanged++;
-                continue;
-            }
-
-            foreach (Change ch in changes)
-            {
-                WriteLog(label + ch.Property + ": " + ch.From + " -> " + ch.To);
-            }
-
-            if (m_mode != "Apply")
-            {
-                continue;
-            }
-            if (!ApplyStreamSettings)
-            {
-                WriteLog(label + "Not applied (ApplyStreamSettings = false).");
-                m_skipped++;
-                continue;
-            }
-
-            ApplyChanges(stream, c, changes, t.KeyFrameUnit, label);
-        }
-
-        if (t.Usages.Count > 0)
-        {
-            WriteLog("     Stream usage target: " + string.Join("/", t.Usages.ToArray()) + ". Not applied by this version.");
-        }
-        if (t.NetworkSetting != null)
-        {
-            WriteLog("     Network setting target: " + t.NetworkSetting + ". Not applied by this version.");
-        }
-    }
-
-    // =========================================================================
-    // Hardware-specific settings: codec per stream, WiseStream (Hanwha), ZipStream (Axis)
-    //
-    // Confirmed from Genetec's DAP CameraSample: camera.HardwareCapabilities,
-    // camera.GetHardwareConfiguration(), HanwhaCameraCapabilities.WiseStreamSupported,
-    // HanwhaCameraConfiguration.WiseStreamMode, CodecConfig and CodecChangeCapabilities.
-    // NOT confirmed: how a changed configuration is saved. Apply mode sets the values and
-    // then calls the camera's Set...HardwareConfiguration method if one exists, and reads back.
-    // =========================================================================
-
-    private void ApplyHardwareSettings(Camera camera, string manufacturer, TemplateSet templates, StreamTemplate primaryTemplate)
-    {
-        HardwareSpecificConfiguration config = camera.GetHardwareConfiguration();
-        HardwareSpecificCapabilities caps = camera.HardwareCapabilities;
-        if (config == null)
-        {
-            WriteLog("   Hardware settings: none exposed for this camera (codec / WiseStream / ZipStream not checked).");
-            return;
-        }
-
-        List<Change> changes = new List<Change>();
-        List<System.Action> writes = new List<System.Action>();
-
-        // ---- Codec: the standard says set all streams to H.264.
-        string targetCodec = primaryTemplate != null ? primaryTemplate.Codec : null;
-        if (ApplyCodecChanges && !string.IsNullOrEmpty(targetCodec) && config.CodecConfig != null)
-        {
-            Array codecs = config.CodecConfig;
-            IList supportedByStream = caps != null && caps.CodecChangeCapabilities != null
-                ? caps.CodecChangeCapabilities.CodecCapabilitiesByStream as IList
-                : null;
-            for (int i = 0; i < codecs.Length; i++)
-            {
-                object current = codecs.GetValue(i);
-                if (CodecMatches(current, targetCodec))
-                {
-                    WriteLog("   Hardware stream " + (i + 1) + " codec: " + current + " (already " + targetCodec + ")");
-                    continue;
-                }
-                object target = null;
-                if (supportedByStream != null && i < supportedByStream.Count && supportedByStream[i] is IEnumerable)
-                {
-                    foreach (object option in (IEnumerable)supportedByStream[i])
-                    {
-                        if (CodecMatches(option, targetCodec)) { target = option; break; }
-                    }
-                }
-                if (target == null && current != null && current.GetType().IsEnum)
-                {
-                    target = Enum.GetValues(current.GetType()).Cast<object>().FirstOrDefault(v => CodecMatches(v, targetCodec));
-                }
-                if (target == null)
-                {
-                    WriteLog("   Hardware stream " + (i + 1) + " codec: " + current + ", target " + targetCodec + " is not offered for this stream. Skipped.");
-                    m_skipped++;
-                    continue;
-                }
-                int index = i;
-                object value = target;
-                changes.Add(new Change("Hardware stream " + (i + 1) + " codec", current, target));
-                writes.Add(delegate { codecs.SetValue(value, index); });
-            }
-        }
-
-        // ---- WiseStream: Hanwha only, Medium whenever supported.
-        CodecEnhancement wise = FindEnhancement(templates, "WiseStream");
-        HanwhaCameraCapabilities hanwhaCaps = caps as HanwhaCameraCapabilities;
-        HanwhaCameraConfiguration hanwha = config as HanwhaCameraConfiguration;
-        if (ApplyCodecEnhancements && wise != null && IsManufacturer(manufacturer, wise.Manufacturer))
-        {
-            if (hanwhaCaps == null || hanwha == null || !hanwhaCaps.WiseStreamSupported)
-            {
-                WriteLog("   WiseStream: not supported by this camera. Skipped.");
-            }
-            else
-            {
-                AddEnumChange(changes, writes, hanwha, "WiseStreamMode", wise.Value, "WiseStream");
-            }
-        }
-
-        // ---- ZipStream: Axis only. The DAP sample doesn't show a ZipStream property, so look for one.
-        CodecEnhancement zip = FindEnhancement(templates, "ZipStream");
-        if (ApplyCodecEnhancements && zip != null && IsManufacturer(manufacturer, zip.Manufacturer))
-        {
-            PropertyInfo zipProp = config.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance)
-                .FirstOrDefault(p => p.Name.IndexOf("ZipStream", StringComparison.OrdinalIgnoreCase) >= 0 && p.PropertyType.IsEnum);
-            if (!(config is AxisCameraConfiguration) || zipProp == null)
-            {
-                WriteLog("   ZipStream: not exposed for this camera. Skipped (run Discover to check).");
-                m_skipped++;
-            }
-            else
-            {
-                AddEnumChange(changes, writes, config, zipProp.Name, zip.Value, "ZipStream");
-            }
-        }
-
-        if (changes.Count == 0)
-        {
-            return;
-        }
-        foreach (Change ch in changes)
-        {
-            WriteLog("   " + ch.Property + ": " + ch.From + " -> " + ch.To);
+            WriteLog("     " + op.What + ": " + op.From + " -> " + op.To);
         }
         if (m_mode != "Apply")
         {
+            m_planned += ops.Count;
             return;
         }
 
-        string saveNote = null;
         try
         {
             Sdk.TransactionManager.ExecuteTransaction(delegate
             {
-                foreach (System.Action w in writes) w();
-                MethodInfo save = camera.GetType().GetMethods(BindingFlags.Public | BindingFlags.Instance)
-                    .FirstOrDefault(m => m.Name.StartsWith("Set") && m.Name.IndexOf("HardwareConfiguration", StringComparison.OrdinalIgnoreCase) >= 0
-                                         && m.GetParameters().Length == 1
-                                         && m.GetParameters()[0].ParameterType.IsAssignableFrom(config.GetType()));
-                if (save != null)
-                {
-                    save.Invoke(camera, new object[] { config });
-                    saveNote = "saved with " + save.Name;
-                }
-                else
-                {
-                    saveNote = "no Set...HardwareConfiguration method found; values were set on the configuration object only";
-                }
+                foreach (Op op in ops) op.Apply();
             });
         }
         catch (Exception ex)
         {
-            WriteLog("   Hardware settings FAILED to write: " + (ex.InnerException ?? ex).Message);
-            m_failed++;
+            WriteLog("     FAILED to write: " + (ex.InnerException ?? ex).Message);
+            m_failed += ops.Count;
             return;
         }
-        WriteLog("   Hardware settings: " + saveNote);
 
-        // Read back.
-        HardwareSpecificConfiguration after = camera.GetHardwareConfiguration();
-        WriteLog("   Hardware settings after: codecs [" + FormatValue(after != null ? after.CodecConfig : null).Trim('[', ']') + "]"
-            + (after is HanwhaCameraConfiguration ? ", WiseStream " + ((HanwhaCameraConfiguration)after).WiseStreamMode : ""));
-        bool ok = after != null && changes.All(ch => VerifyHardwareChange(after, ch));
-        if (ok) { WriteLog("   Hardware settings changed."); m_changed++; }
-        else { WriteLog("   Hardware settings NOT ACCEPTED (see values above)."); m_failed++; }
-    }
-
-    private bool VerifyHardwareChange(HardwareSpecificConfiguration after, Change ch)
-    {
-        if (ch.Property.StartsWith("Hardware stream"))
+        foreach (Op op in ops)
         {
-            int index = int.Parse(ch.Property.Split(' ')[2], CultureInfo.InvariantCulture) - 1;
-            return after.CodecConfig != null && index < after.CodecConfig.Length && Equals(after.CodecConfig.GetValue(index), ch.To);
+            bool ok;
+            try { ok = op.Check(); }
+            catch { ok = false; }
+            if (ok) { m_changed++; }
+            else { m_failed++; WriteLog("     NOT ACCEPTED: " + op.What + " (wanted " + op.To + ")"); }
         }
-        object now = ReadProperty(after, ch.Property == "WiseStream" ? "WiseStreamMode" : ch.Property);
-        return now != null && Equals(now, ch.To);
+        WriteLog("     Applied " + ops.Count + " change(s).");
     }
 
-    private void AddEnumChange(List<Change> changes, List<System.Action> writes, object config, string property, string wanted, string label)
+    // ---- Streams --------------------------------------------------------------
+
+    private List<VideoStream> GetAllStreams(Camera camera)
     {
-        PropertyInfo p = FindProperty(config, property);
-        object current = p != null ? p.GetValue(config, null) : null;
-        if (p == null || current == null || !p.PropertyType.IsEnum)
+        List<VideoStream> result = new List<VideoStream>();
+        foreach (Guid g in camera.Streams)
         {
-            WriteLog("   " + label + ": property not found. Skipped.");
+            VideoStream s = Sdk.GetEntity(g) as VideoStream;
+            if (s != null) result.Add(s);
+        }
+        return result;
+    }
+
+    private VideoStream FindStream(List<VideoStream> streams, StreamTemplate t)
+    {
+        return streams.FirstOrDefault(s => string.Equals((s.Name ?? "").Trim(), t.StreamName, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static string StreamNames(List<VideoStream> streams)
+    {
+        return string.Join(", ", streams.Select(s => s.Name).ToArray());
+    }
+
+    private VideoStream Fresh(VideoStream stream)
+    {
+        return (Sdk.GetEntity(stream.Guid) as VideoStream) ?? stream;
+    }
+
+    private static VideoCompressionConfiguration ConfigFor(VideoStream stream, Guid schedule)
+    {
+        return stream.VideoCompressions.FirstOrDefault(v => v.Schedule == schedule);
+    }
+
+    // ---- Stream usage ---------------------------------------------------------
+
+    private static string UsageEnumName(string templateUsage)
+    {
+        string u = templateUsage.Replace(" ", "").ToLowerInvariant();
+        if (u == "recording") return "Archiving";
+        if (u == "highresolution") return "HighQuality";
+        if (u == "lowresolution") return "LowQuality";
+        if (u == "live") return "Live";
+        if (u == "remote") return "Remote";
+        return templateUsage;
+    }
+
+    private void PlanUsages(Camera camera, VideoStream stream, StreamTemplate t, List<Op> ops)
+    {
+        if (!ApplyStreamUsage) return;
+        MethodInfo setUsage = camera.GetType().GetMethod("SetStreamUsage");
+        if (setUsage == null || setUsage.GetParameters().Length != 2)
+        {
+            WriteLog("   Stream usage: Camera.SetStreamUsage not found. Skipped.");
             m_skipped++;
             return;
         }
-        string name = Enum.GetNames(p.PropertyType).FirstOrDefault(n => n.IndexOf(wanted, StringComparison.OrdinalIgnoreCase) >= 0);
+        Type usageType = setUsage.GetParameters()[0].ParameterType;
+
+        foreach (string templateUsage in t.Usages)
+        {
+            string enumName = UsageEnumName(templateUsage);
+            object usageValue;
+            try { usageValue = Enum.Parse(usageType, enumName, true); }
+            catch { WriteLog("   Stream usage '" + templateUsage + "' has no SDK equivalent. Skipped."); m_skipped++; continue; }
+
+            VideoStreamUsage current = camera.StreamUsages.FirstOrDefault(u => string.Equals(u.Usage.ToString(), usageValue.ToString(), StringComparison.OrdinalIgnoreCase));
+            if (current != null && current.Stream == stream.Guid) continue;
+
+            string currentName = "(none)";
+            if (current != null)
+            {
+                Entity cs = Sdk.GetEntity(current.Stream);
+                currentName = cs != null ? cs.Name : current.Stream.ToString();
+            }
+
+            Camera cam = camera;
+            Guid streamGuid = stream.Guid;
+            object value = usageValue;
+            string usageName = usageValue.ToString();
+            ops.Add(new Op
+            {
+                What = usageName,
+                From = currentName,
+                To = stream.Name,
+                Apply = delegate { setUsage.Invoke(cam, new object[] { value, streamGuid }); },
+                Check = delegate
+                {
+                    Camera fresh = (Sdk.GetEntity(cam.Guid) as Camera) ?? cam;
+                    return fresh.StreamUsages.Any(u => u.Stream == streamGuid && u.Usage.ToString() == usageName);
+                }
+            });
+        }
+    }
+
+    // ---- Per-stream video settings ---------------------------------------------
+
+    private List<Op> PlanStream(VideoStream stream, StreamTemplate t)
+    {
+        List<Op> ops = new List<Op>();
+        if (!ApplyStreamSettings) return ops;
+
+        List<VideoCompressionConfiguration> configs = stream.VideoCompressions.ToList();
+        if (configs.Count == 0)
+        {
+            WriteLog("   " + stream.Name + ": no video configuration. Skipped.");
+            m_skipped++;
+            return ops;
+        }
+
+        // Supported resolutions for this stream (documented: VideoCompressionCapabilities.SupportedResolutions).
+        var supported = GetSupportedResolutions(stream);
+        WriteLog("   " + stream.Name + " supported resolutions: " +
+                 (supported.Count > 0 ? string.Join(", ", supported.Select(r => r.Width + "x" + r.Height).ToArray()) : "(none reported)"));
+
+        // Network setting (stream level).
+        if (ApplyNetworkSetting && !string.IsNullOrEmpty(t.NetworkSetting))
+        {
+            AddConnectionTypeOp(stream, t.NetworkSetting, ops);
+        }
+
+        foreach (VideoCompressionConfiguration c in configs)
+        {
+            Guid schedule = c.Schedule;
+            string prefix = configs.Count > 1 ? "[schedule " + schedule + "] " : "";
+            VideoStream s = stream;
+
+            // Resolution: pick from the supported list (closest match), primary = highest.
+            if (supported.Count > 0)
+            {
+                var target = t.ResolutionIsCurrent
+                    ? supported.OrderByDescending(r => (long)r.Width * r.Height).First()
+                    : (t.Resolution != null ? Closest(supported, t.Resolution) : null);
+                if (target != null && (target.Width != c.ResolutionX || target.Height != c.ResolutionY))
+                {
+                    var res = target;
+                    int w = res.Width, h = res.Height;
+                    ops.Add(new Op
+                    {
+                        What = prefix + "Resolution",
+                        From = c.ResolutionX + "x" + c.ResolutionY,
+                        To = w + "x" + h,
+                        Apply = delegate { s.SetResolution(schedule, res); },
+                        Check = delegate { VideoCompressionConfiguration a = ConfigFor(Fresh(s), schedule); return a != null && a.ResolutionX == w && a.ResolutionY == h; }
+                    });
+                }
+            }
+            else if (t.Resolution != null && (t.Resolution.Width != c.ResolutionX || t.Resolution.Height != c.ResolutionY))
+            {
+                WriteLog("   " + prefix + "Resolution: target " + t.Resolution + " but this stream reports no supported list. Left at " + c.ResolutionX + "x" + c.ResolutionY + ".");
+                m_skipped++;
+            }
+
+            // Constant bit rate (stream level property, set per schedule).
+            if (t.ConstantBitRate.HasValue && s.ConstantBitRate != t.ConstantBitRate.Value)
+            {
+                bool cbr = t.ConstantBitRate.Value;
+                ops.Add(new Op
+                {
+                    What = prefix + "Constant bit rate",
+                    From = s.ConstantBitRate ? "On" : "Off",
+                    To = cbr ? "On" : "Off",
+                    Apply = delegate { s.SetConstantBitRate(schedule, cbr); },
+                    Check = delegate { return Fresh(s).ConstantBitRate == cbr; }
+                });
+            }
+
+            if (t.FrameRate.HasValue && c.FrameRate != t.FrameRate.Value)
+            {
+                int fps = t.FrameRate.Value;
+                ops.Add(new Op
+                {
+                    What = prefix + "Frame rate",
+                    From = c.FrameRate + " fps",
+                    To = fps + " fps",
+                    Apply = delegate { s.SetFrameRate(schedule, fps); },
+                    Check = delegate { VideoCompressionConfiguration a = ConfigFor(Fresh(s), schedule); return a != null && a.FrameRate == fps; }
+                });
+            }
+
+            // Bit rate tier uses the resolution the stream ends up at.
+            Resolution finalRes = new Resolution(c.ResolutionX, c.ResolutionY);
+            Op resOp = ops.FirstOrDefault(o => o.What == prefix + "Resolution");
+            if (resOp != null) finalRes = Resolution.Parse(resOp.To);
+            int? kbps = t.MaxBitRateFor(finalRes);
+            if (kbps.HasValue)
+            {
+                int max = kbps.Value;
+                if (c.MaximumAllowedBitRate != max)
+                {
+                    ops.Add(new Op
+                    {
+                        What = prefix + "Maximum bit rate",
+                        From = c.MaximumAllowedBitRate + " kbit/s",
+                        To = max + " kbit/s",
+                        Apply = delegate { s.SetMaximumAllowedBitRate(schedule, max); },
+                        Check = delegate { VideoCompressionConfiguration a = ConfigFor(Fresh(s), schedule); return a != null && a.MaximumAllowedBitRate == max; }
+                    });
+                }
+                if (AlsoSetTargetBitRate && c.BitRate != max)
+                {
+                    ops.Add(new Op
+                    {
+                        What = prefix + "Bit rate",
+                        From = c.BitRate + " kbit/s",
+                        To = max + " kbit/s",
+                        Apply = delegate { s.SetBitRate(schedule, max); },
+                        Check = delegate { VideoCompressionConfiguration a = ConfigFor(Fresh(s), schedule); return a != null && a.BitRate == max; }
+                    });
+                }
+            }
+
+            // Key frame interval with its unit (Images / Seconds).
+            if (t.KeyFrameInterval.HasValue)
+            {
+                int kfi = t.KeyFrameInterval.Value;
+                string unit = string.IsNullOrEmpty(t.KeyFrameUnit) ? c.KeyframeIntervalMeasure.ToString() : t.KeyFrameUnit;
+                if (c.KeyframeInterval != kfi || !string.Equals(c.KeyframeIntervalMeasure.ToString(), unit, StringComparison.OrdinalIgnoreCase))
+                {
+                    MethodInfo setKfi = s.GetType().GetMethods().FirstOrDefault(m => m.Name == "SetKeyFrameInterval" && m.GetParameters().Length == 3);
+                    if (setKfi == null)
+                    {
+                        WriteLog("   " + prefix + "Key frame interval: SetKeyFrameInterval not found. Skipped.");
+                        m_skipped++;
+                    }
+                    else
+                    {
+                        object measure = Enum.Parse(setKfi.GetParameters()[2].ParameterType, unit, true);
+                        ops.Add(new Op
+                        {
+                            What = prefix + "Key frame interval",
+                            From = c.KeyframeInterval + " " + c.KeyframeIntervalMeasure,
+                            To = kfi + " " + measure,
+                            Apply = delegate { setKfi.Invoke(s, new object[] { schedule, kfi, measure }); },
+                            Check = delegate
+                            {
+                                VideoCompressionConfiguration a = ConfigFor(Fresh(s), schedule);
+                                return a != null && a.KeyframeInterval == kfi && a.KeyframeIntervalMeasure.ToString() == measure.ToString();
+                            }
+                        });
+                    }
+                }
+            }
+
+            // Image quality: there's no SetImageQuality method, so set the property and verify.
+            if (t.ImageQuality.HasValue && c.ImageQuality != t.ImageQuality.Value)
+            {
+                int q = t.ImageQuality.Value;
+                VideoCompressionConfiguration cfg = c;
+                ops.Add(new Op
+                {
+                    What = prefix + "Image quality",
+                    From = c.ImageQuality + " %",
+                    To = q + " %",
+                    Apply = delegate { cfg.ImageQuality = q; },
+                    Check = delegate { VideoCompressionConfiguration a = ConfigFor(Fresh(s), schedule); return a != null && a.ImageQuality == q; }
+                });
+            }
+        }
+        return ops;
+    }
+
+    private void AddConnectionTypeOp(VideoStream stream, string wanted, List<Op> ops)
+    {
+        PropertyInfo pref = FindProperty(stream, "PreferredConnectionType");
+        object supported = ReadProperty(stream, "SupportedConnectionTypes");
+        if (pref == null || !pref.CanWrite || !pref.PropertyType.IsEnum)
+        {
+            WriteLog("   " + stream.Name + ": network setting not exposed. Skipped.");
+            m_skipped++;
+            return;
+        }
+        string key = wanted.Replace(" ", "").ToLowerInvariant().Replace("rtspover", "rtspstreamover");
+        string name = Enum.GetNames(pref.PropertyType).FirstOrDefault(n => n.ToLowerInvariant() == key);
         if (name == null)
         {
-            WriteLog("   " + label + ": no '" + wanted + "' option (options: " + string.Join(", ", Enum.GetNames(p.PropertyType)) + "). Skipped.");
+            WriteLog("   " + stream.Name + ": no network option '" + wanted + "' (options: " + string.Join(", ", Enum.GetNames(pref.PropertyType)) + "). Skipped.");
             m_skipped++;
             return;
         }
-        object target = Enum.Parse(p.PropertyType, name);
-        if (Equals(current, target))
+        object target = Enum.Parse(pref.PropertyType, name);
+        if (supported != null && supported.ToString().IndexOf(name, StringComparison.OrdinalIgnoreCase) < 0)
         {
-            WriteLog("   " + label + ": already " + current);
-            return;
-        }
-        if (!p.CanWrite)
-        {
-            WriteLog("   " + label + ": " + current + " -> " + target + ", but the property is read-only in the SDK. Skipped.");
+            WriteLog("   " + stream.Name + ": camera doesn't support " + name + " (supports " + supported + "). Skipped.");
             m_skipped++;
             return;
         }
-        changes.Add(new Change(label, current, target));
-        writes.Add(delegate { p.SetValue(config, target, null); });
+        object current = pref.GetValue(stream, null);
+        if (Equals(current, target)) return;
+        VideoStream s = stream;
+        ops.Add(new Op
+        {
+            What = "Network setting",
+            From = current.ToString(),
+            To = target.ToString(),
+            Apply = delegate { pref.SetValue(s, target, null); },
+            Check = delegate { return Equals(pref.GetValue(Fresh(s), null), target); }
+        });
+    }
+
+    // Supported resolutions of a stream, as reported by its driver.
+    private List<StreamSupportedResolution> GetSupportedResolutions(VideoStream stream)
+    {
+        List<StreamSupportedResolution> list = new List<StreamSupportedResolution>();
+        try
+        {
+            VideoCompressionCapabilities caps = stream.VideoCompressionCapabilities;
+            if (caps != null && caps.SupportedResolutions != null)
+            {
+                list.AddRange(caps.SupportedResolutions.Where(r => r != null && r.Width > 0 && r.Height > 0));
+            }
+        }
+        catch (Exception ex)
+        {
+            WriteLog("   " + stream.Name + ": could not read supported resolutions: " + ex.Message);
+        }
+        return list;
+    }
+
+    // Closest supported resolution to the target: prefer at or below the target's pixel count,
+    // then the smallest one above it.
+    private static StreamSupportedResolution Closest(List<StreamSupportedResolution> supported, Resolution target)
+    {
+        StreamSupportedResolution exact = supported.FirstOrDefault(r => r.Width == target.Width && r.Height == target.Height);
+        if (exact != null) return exact;
+        StreamSupportedResolution below = supported.Where(r => (long)r.Width * r.Height <= target.Pixels)
+            .OrderByDescending(r => (long)r.Width * r.Height).FirstOrDefault();
+        if (below != null) return below;
+        return supported.OrderBy(r => (long)r.Width * r.Height).FirstOrDefault();
+    }
+
+    // ---- Hardware: codec per hardware stream, WiseStream (Hanwha), ZipStream (Axis) ----
+
+    private List<Op> PlanHardware(Camera camera, string manufacturer, TemplateSet templates, StreamTemplate primaryT)
+    {
+        List<Op> ops = new List<Op>();
+        HardwareSpecificConfiguration config = camera.GetHardwareConfiguration();
+        HardwareSpecificCapabilities caps = camera.HardwareCapabilities;
+        if (config == null) return ops;
+
+        bool anyChange = false;
+        List<string> notes = new List<string>();
+
+        // Codec: H.264 on every hardware stream that offers it, within the camera's H.264 stream limit.
+        string targetCodec = primaryT != null ? primaryT.Codec : null;
+        object[] codecTargets = null;
+        if (ApplyCodecChanges && !string.IsNullOrEmpty(targetCodec) && config.CodecConfig != null && config.CodecConfig.Length > 0)
+        {
+            Array codecs = config.CodecConfig;
+            codecTargets = new object[codecs.Length];
+            IList byStream = caps != null && caps.CodecChangeCapabilities != null ? caps.CodecChangeCapabilities.CodecCapabilitiesByStream as IList : null;
+            bool codecChangeSupported = caps != null && caps.CodecChangeCapabilities != null && caps.CodecChangeCapabilities.IsCodecChangeSupported;
+            int limit = int.MaxValue;
+            if (caps != null && caps.CodecChangeCapabilities != null && caps.CodecChangeCapabilities.CodecCapabilities != null)
+            {
+                foreach (DictionaryEntry kv in (IDictionary)caps.CodecChangeCapabilities.CodecCapabilities)
+                {
+                    if (CodecMatches(kv.Key, targetCodec)) limit = Convert.ToInt32(kv.Value, CultureInfo.InvariantCulture);
+                }
+            }
+            int count = 0;
+            for (int i = 0; i < codecs.Length; i++) if (CodecMatches(codecs.GetValue(i), targetCodec)) count++;
+
+            for (int i = 0; i < codecs.Length; i++)
+            {
+                object current = codecs.GetValue(i);
+                if (CodecMatches(current, targetCodec)) continue;
+                object option = null;
+                if (codecChangeSupported && byStream != null && i < byStream.Count && byStream[i] is IEnumerable)
+                {
+                    foreach (object o in (IEnumerable)byStream[i]) if (CodecMatches(o, targetCodec)) { option = o; break; }
+                }
+                if (option == null)
+                {
+                    notes.Add("hardware stream " + (i + 1) + " stays " + current + " (" + targetCodec + " not offered)");
+                    continue;
+                }
+                if (count >= limit)
+                {
+                    notes.Add("hardware stream " + (i + 1) + " stays " + current + " (camera allows at most " + limit + " " + targetCodec + " streams)");
+                    continue;
+                }
+                count++;
+                codecTargets[i] = option;
+                anyChange = true;
+                int index = i;
+                object from = current, to = option;
+                ops.Add(new Op
+                {
+                    What = "Hardware stream " + (i + 1) + " codec",
+                    From = from.ToString(),
+                    To = to.ToString(),
+                    Apply = delegate { },   // applied together below
+                    Check = delegate
+                    {
+                        HardwareSpecificConfiguration a = camera.GetHardwareConfiguration();
+                        return a != null && a.CodecConfig != null && index < a.CodecConfig.Length && Equals(a.CodecConfig.GetValue(index), to);
+                    }
+                });
+            }
+        }
+        foreach (string n in notes) WriteLog("   Codec: " + n);
+
+        // WiseStream: Hanwha only, Medium whenever supported.
+        CodecEnhancement wise = FindEnhancement(templates, "WiseStream");
+        object wiseTarget = null;
+        if (ApplyCodecEnhancements && wise != null && IsManufacturer(manufacturer, wise.Manufacturer))
+        {
+            HanwhaCameraCapabilities hc = caps as HanwhaCameraCapabilities;
+            HanwhaCameraConfiguration hw = config as HanwhaCameraConfiguration;
+            if (hc == null || hw == null || !hc.WiseStreamSupported)
+            {
+                WriteLog("   WiseStream: not supported by this camera.");
+            }
+            else
+            {
+                string name = Enum.GetNames(hw.WiseStreamMode.GetType()).FirstOrDefault(n => n.IndexOf(wise.Value, StringComparison.OrdinalIgnoreCase) >= 0);
+                if (name == null) WriteLog("   WiseStream: no '" + wise.Value + "' option. Skipped.");
+                else
+                {
+                    wiseTarget = Enum.Parse(hw.WiseStreamMode.GetType(), name);
+                    if (!Equals(hw.WiseStreamMode, wiseTarget))
+                    {
+                        anyChange = true;
+                        object to = wiseTarget;
+                        ops.Add(new Op
+                        {
+                            What = "WiseStream",
+                            From = hw.WiseStreamMode.ToString(),
+                            To = to.ToString(),
+                            Apply = delegate { },
+                            Check = delegate { HanwhaCameraConfiguration a = camera.GetHardwareConfiguration() as HanwhaCameraConfiguration; return a != null && Equals(a.WiseStreamMode, to); }
+                        });
+                    }
+                    else wiseTarget = null;
+                }
+            }
+        }
+
+        // ZipStream: Axis only, if the SDK exposes it.
+        CodecEnhancement zip = FindEnhancement(templates, "ZipStream");
+        PropertyInfo zipProp = null;
+        object zipTarget = null;
+        if (ApplyCodecEnhancements && zip != null && IsManufacturer(manufacturer, zip.Manufacturer))
+        {
+            zipProp = config.GetType().GetProperties().FirstOrDefault(p => p.Name.IndexOf("ZipStream", StringComparison.OrdinalIgnoreCase) >= 0 && p.PropertyType.IsEnum && p.CanWrite);
+            if (zipProp == null) WriteLog("   ZipStream: not exposed by the SDK for this camera. Skipped.");
+            else
+            {
+                string name = Enum.GetNames(zipProp.PropertyType).FirstOrDefault(n => n.IndexOf(zip.Value, StringComparison.OrdinalIgnoreCase) >= 0);
+                object current = zipProp.GetValue(config, null);
+                if (name != null && !Equals(current, Enum.Parse(zipProp.PropertyType, name)))
+                {
+                    zipTarget = Enum.Parse(zipProp.PropertyType, name);
+                    anyChange = true;
+                    PropertyInfo zp = zipProp; object to = zipTarget;
+                    ops.Add(new Op
+                    {
+                        What = "ZipStream",
+                        From = current.ToString(),
+                        To = to.ToString(),
+                        Apply = delegate { },
+                        Check = delegate { HardwareSpecificConfiguration a = camera.GetHardwareConfiguration(); return a != null && Equals(zp.GetValue(a, null), to); }
+                    });
+                }
+            }
+        }
+
+        if (anyChange && ops.Count > 0)
+        {
+            // All hardware changes go through one SetHardwareConfiguration call, attached to the first op.
+            object[] ct = codecTargets; object wt = wiseTarget; PropertyInfo zp = zipProp; object zt = zipTarget;
+            ops[0].Apply = delegate
+            {
+                HardwareSpecificConfiguration cfg = camera.GetHardwareConfiguration();
+                if (ct != null)
+                    for (int i = 0; i < ct.Length && i < cfg.CodecConfig.Length; i++)
+                        if (ct[i] != null) cfg.CodecConfig.SetValue(ct[i], i);
+                if (wt != null && cfg is HanwhaCameraConfiguration)
+                    FindProperty(cfg, "WiseStreamMode").SetValue(cfg, wt, null);
+                if (zp != null && zt != null) zp.SetValue(cfg, zt, null);
+                camera.SetHardwareConfiguration(cfg);
+            };
+        }
+        return ops;
     }
 
     private static CodecEnhancement FindEnhancement(TemplateSet templates, string setting)
@@ -688,143 +933,57 @@ public class CameraConfigMacro : UserMacro
     private static bool CodecMatches(object codec, string wanted)
     {
         if (codec == null || wanted == null) return false;
-        string a = codec.ToString().Replace(".", "").Replace(" ", "").ToUpperInvariant();
-        string b = wanted.Replace(".", "").Replace(" ", "").ToUpperInvariant();
-        return a.Contains(b);
-    }
-
-    private void AddIfDifferent(List<Change> changes, object config, string property, int target)
-    {
-        object current = ReadProperty(config, property);
-        if (current == null)
-        {
-            WriteLog("     (" + property + " not found on this SDK object)");
-            return;
-        }
-        int currentInt;
-        try { currentInt = Convert.ToInt32(current, CultureInfo.InvariantCulture); }
-        catch { currentInt = int.MinValue; }
-        if (currentInt != target)
-        {
-            changes.Add(new Change(property, current, target));
-        }
-    }
-
-    // Writes the changes inside one transaction, then reads them back.
-    // Which SDK call persists a VideoCompressionConfiguration is not confirmed, so this
-    // sets the properties on the object and, if the stream has a method that takes a
-    // VideoCompressionConfiguration (for example a Set/Update method), calls it too.
-    private void ApplyChanges(VideoStream stream, VideoCompressionConfiguration config, List<Change> changes, string keyFrameUnit, string label)
-    {
-        List<string> notes = new List<string>();
-        try
-        {
-            Sdk.TransactionManager.ExecuteTransaction(delegate
-            {
-                foreach (Change ch in changes)
-                {
-                    string err = WriteProperty(config, ch.Property, ch.To);
-                    if (err != null) notes.Add(ch.Property + ": " + err);
-                }
-                if (keyFrameUnit != null)
-                {
-                    string err = WriteEnumByName(config, new[] { "KeyframeIntervalUnit", "KeyFrameIntervalUnit", "KeyframeIntervalUnits", "KeyFrameIntervalUnits" }, keyFrameUnit);
-                    if (err != null) notes.Add("Key frame unit: " + err);
-                }
-
-                MethodInfo setter = stream.GetType().GetMethods(BindingFlags.Public | BindingFlags.Instance)
-                    .FirstOrDefault(m => m.Name.IndexOf("VideoCompression", StringComparison.OrdinalIgnoreCase) >= 0
-                                         && (m.Name.StartsWith("Set") || m.Name.StartsWith("Update"))
-                                         && m.GetParameters().Length == 1
-                                         && m.GetParameters()[0].ParameterType.IsAssignableFrom(config.GetType()));
-                if (setter != null)
-                {
-                    setter.Invoke(stream, new object[] { config });
-                    notes.Add("called " + setter.Name);
-                }
-            });
-        }
-        catch (Exception ex)
-        {
-            WriteLog(label + "FAILED to write: " + ex.Message);
-            m_failed++;
-            return;
-        }
-
-        foreach (string n in notes) WriteLog(label + "note: " + n);
-
-        // Read back from a fresh copy of the stream.
-        VideoStream fresh = Sdk.GetEntity(stream.Guid) as VideoStream;
-        VideoCompressionConfiguration after = fresh != null
-            ? fresh.VideoCompressions.FirstOrDefault(v => v.Schedule == config.Schedule)
-            : null;
-        if (after == null)
-        {
-            WriteLog(label + "Could not read the stream back to verify.");
-            m_failed++;
-            return;
-        }
-
-        bool allOk = true;
-        foreach (Change ch in changes)
-        {
-            object now = ReadProperty(after, ch.Property);
-            bool ok = now != null && Convert.ToInt32(now, CultureInfo.InvariantCulture) == Convert.ToInt32(ch.To, CultureInfo.InvariantCulture);
-            if (!ok)
-            {
-                allOk = false;
-                WriteLog(label + "NOT ACCEPTED: " + ch.Property + " is " + (now ?? "unknown") + " after write (wanted " + ch.To + ").");
-            }
-        }
-        WriteLog(label + "After: " + Describe(after));
-        if (allOk) { WriteLog(label + "Changed."); m_changed++; }
-        else m_failed++;
-    }
-
-    private string Describe(VideoCompressionConfiguration c)
-    {
-        return string.Format(CultureInfo.InvariantCulture, "{0}x{1}, {2} fps, quality {3}, {4} kbit/s, key frame {5}",
-            c.ResolutionX, c.ResolutionY, c.FrameRate, c.ImageQuality, c.BitRate, c.KeyframeInterval);
-    }
-
-    private Resolution CurrentResolution(VideoStream stream)
-    {
-        VideoCompressionConfiguration c = stream.VideoCompressions.FirstOrDefault();
-        return c == null ? null : new Resolution(c.ResolutionX, c.ResolutionY);
+        string a = codec.ToString().Replace(".", "").Replace(" ", "").Replace("-", "").ToUpperInvariant();
+        string b = wanted.Replace(".", "").Replace(" ", "").Replace("-", "").ToUpperInvariant();
+        return a == b || a.StartsWith(b);
     }
 
     // =========================================================================
-    // Discover mode: dump what the SDK exposes, so the next version can use it.
+    // Discover mode: shows what Security Center exposes for each camera.
     // =========================================================================
 
-
-    private void Discover(Camera camera, VideoUnit unit, List<VideoStream> streams)
+    private void Discover(Camera camera, VideoUnit unit)
     {
-        DumpObject("Camera", camera, 0);
-        if (camera.HardwareCapabilities != null) DumpObject("Camera.HardwareCapabilities", camera.HardwareCapabilities, 1);
+        WriteLog("   Stream usages: " + string.Join(", ", camera.StreamUsages.Select(u => u.Usage + " -> " + NameOf(u.Stream)).ToArray()));
+
+        HardwareSpecificConfiguration hw = camera.GetHardwareConfiguration();
+        if (hw != null) WriteLog("   Hardware codecs: " + FormatValue(hw.CodecConfig) + (hw is HanwhaCameraConfiguration ? ", WiseStream " + ((HanwhaCameraConfiguration)hw).WiseStreamMode : ""));
         if (camera.HardwareCapabilities != null && camera.HardwareCapabilities.CodecChangeCapabilities != null)
-            DumpObject("Camera.HardwareCapabilities.CodecChangeCapabilities", camera.HardwareCapabilities.CodecChangeCapabilities, 2);
-        HardwareSpecificConfiguration hwConfig = camera.GetHardwareConfiguration();
-        if (hwConfig != null) DumpObject("Camera.GetHardwareConfiguration()", hwConfig, 1);
-        foreach (VideoStream s in streams)
+            WriteLog("   Codec capabilities: " + camera.HardwareCapabilities.CodecChangeCapabilities.ToString().Replace("\r", "").Replace("\n", " | "));
+
+        WriteLog("   Streams:");
+        foreach (VideoStream s in GetAllStreams(camera))
         {
-            WriteLog("   Stream usages: " + UsagesOf(camera, s));
-            DumpObject("VideoStream " + s.Name, s, 0);
-            int i = 0;
-            foreach (VideoCompressionConfiguration c in s.VideoCompressions)
-            {
-                DumpObject("VideoCompressionConfiguration #" + (++i), c, 0);
-            }
+            VideoCompressionConfiguration c = s.VideoCompressions.FirstOrDefault();
+            var res = GetSupportedResolutions(s);
+            WriteLog("     " + s.Name + "  codec " + s.VideoCompressionAlgorithm
+                + (c != null ? string.Format(CultureInfo.InvariantCulture, ", {0}x{1}, {2} fps, quality {3}, bit rate {4}, max {5}, key frame {6} {7}",
+                    c.ResolutionX, c.ResolutionY, c.FrameRate, c.ImageQuality, c.BitRate, c.MaximumAllowedBitRate, c.KeyframeInterval, c.KeyframeIntervalMeasure) : "")
+                + ", CBR " + s.ConstantBitRate
+                + ", network " + ReadProperty(s, "PreferredConnectionType")
+                + " (supports " + ReadProperty(s, "SupportedConnectionTypes") + ")");
+            WriteLog("       supported resolutions: " + (res.Count > 0 ? string.Join(", ", res.Select(r => r.Width + "x" + r.Height).ToArray()) : "(none reported)"));
         }
-        if (unit != null)
+
+        if (DiscoverFullDump)
         {
-            DumpObject("VideoUnit", unit, 0);
-            object hw = ReadProperty(unit, "HardwareConfiguration");
-            if (hw != null) DumpObject("VideoUnit.HardwareConfiguration", hw, 1);
+            DumpObject("Camera", camera);
+            foreach (VideoStream s in GetAllStreams(camera))
+            {
+                DumpObject("VideoStream " + s.Name, s);
+                if (s.VideoCompressionCapabilities != null) DumpObject("VideoStream " + s.Name + " .VideoCompressionCapabilities", s.VideoCompressionCapabilities);
+            }
+            if (unit != null) DumpObject("VideoUnit", unit);
         }
     }
 
-    private void DumpObject(string title, object obj, int depth)
+    private string NameOf(Guid g)
+    {
+        Entity e = Sdk.GetEntity(g);
+        return e != null ? e.Name : g.ToString();
+    }
+
+    private void DumpObject(string title, object obj)
     {
         Type type = obj.GetType();
         WriteLog("   ---- " + title + " (" + type.FullName + ")");
@@ -861,7 +1020,7 @@ public class CameraConfigMacro : UserMacro
             List<string> items = new List<string>();
             foreach (object item in list)
             {
-                if (items.Count == 20) { items.Add("..."); break; }
+                if (items.Count == 30) { items.Add("..."); break; }
                 items.Add(item == null ? "null" : item.ToString());
             }
             return "[" + string.Join(", ", items.ToArray()) + "]";
@@ -988,7 +1147,7 @@ public class CameraConfigMacro : UserMacro
 
     public class StreamTemplate
     {
-        public string Role, Codec, NetworkSetting, KeyFrameUnit;
+        public string Role, Codec, StreamName, NetworkSetting, KeyFrameUnit;
         public List<string> Usages = new List<string>();
         public bool ResolutionIsCurrent;
         public Resolution Resolution;
@@ -1072,6 +1231,7 @@ public class CameraConfigMacro : UserMacro
             StreamTemplate st = new StreamTemplate();
             st.Role = s.GetAttribute("role");
             st.Codec = s.GetAttribute("codec");
+            st.StreamName = s.GetAttribute("streamName");
             foreach (XmlElement u in s.SelectNodes("Usage")) st.Usages.Add(u.InnerText.Trim());
 
             string res = Text(s, "Resolution");
