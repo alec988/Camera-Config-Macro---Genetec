@@ -499,8 +499,24 @@ public class CameraConfigMacro : UserMacro
         RunOps("Stream usage", usageOps);
 
         // 4. Per-stream video settings.
-        if (primary != null) RunOps("Primary " + primary.Name, PlanStream(primary, primaryT));
-        if (secondary != null) RunOps("Secondary " + secondary.Name, PlanStream(secondary, secondaryT));
+        if (primary != null) ProcessStream("Primary", primary, primaryT);
+        if (secondary != null) ProcessStream("Secondary", secondary, secondaryT);
+    }
+
+    // One stream at a time, so a stream Security Center can't read doesn't stop the other one.
+    private void ProcessStream(string role, VideoStream stream, StreamTemplate t)
+    {
+        try
+        {
+            RunOps(role + " " + stream.Name, PlanStream(stream, t));
+        }
+        catch (Exception ex)
+        {
+            WriteLog("   " + role + " " + stream.Name + ": FAILED, Security Center could not read this stream's video settings: "
+                     + (ex.InnerException ?? ex).Message);
+            WriteLog("     Open this camera's Video tab in Config Tool, re-save this stream's settings, then run the macro again.");
+            m_failed++;
+        }
     }
 
     // Logs the plan; in Apply mode runs it in one transaction and verifies each change.
@@ -730,7 +746,6 @@ public class CameraConfigMacro : UserMacro
                         Apply = delegate
                         {
                             s.SetConstantBitRate(schedule, cbr);
-                            SetOnFreshConfig(s, schedule, "VariableBitRate", !cbr);
                         },
                         Check = delegate { VideoCompressionConfiguration a = ConfigFor(Fresh(s), schedule); return a != null && IsCbr(a, Fresh(s)) == cbr; },
                         Now = delegate { VideoCompressionConfiguration a = ConfigFor(Fresh(s), schedule); return "VariableBitRate=" + ReadProperty(a, "VariableBitRate") + ", stream ConstantBitRate=" + Fresh(s).ConstantBitRate; }
@@ -772,7 +787,6 @@ public class CameraConfigMacro : UserMacro
                         Apply = delegate
                         {
                             s.SetMaximumAllowedBitRate(schedule, max);
-                            SetOnFreshConfig(s, schedule, "MaximumAllowedBitRate", max);
                         },
                         Now = delegate { return ReadInt(ConfigFor(Fresh(s), schedule), "MaximumAllowedBitRate") + " kbit/s"; },
                         Check = delegate
@@ -829,19 +843,13 @@ public class CameraConfigMacro : UserMacro
                 }
             }
 
-            // Image quality: there's no SetImageQuality method, so set the property and verify.
+            // Image quality: the SDK has no Set method for it. Writing the property directly
+            // corrupted a stream's stored settings on Alec's system, so it is only reported.
             if (t.ImageQuality.HasValue && c.ImageQuality != t.ImageQuality.Value)
             {
-                int q = t.ImageQuality.Value;
-                ops.Add(new Op
-                {
-                    What = prefix + "Image quality",
-                    From = c.ImageQuality + " %",
-                    To = q + " %",
-                    Apply = delegate { SetOnFreshConfig(s, schedule, "ImageQuality", q); },
-                    Check = delegate { VideoCompressionConfiguration a = ConfigFor(Fresh(s), schedule); return a != null && a.ImageQuality == q; },
-                    Now = delegate { VideoCompressionConfiguration a = ConfigFor(Fresh(s), schedule); return a != null ? a.ImageQuality + " %" : "?"; }
-                });
+                WriteLog("   " + prefix + s.Name + ": image quality is " + c.ImageQuality + " %, standard says " + t.ImageQuality.Value
+                         + " %. The SDK can't set it; set it in Config Tool.");
+                m_skipped++;
             }
         }
         return ops;
@@ -873,16 +881,6 @@ public class CameraConfigMacro : UserMacro
         object vbr = ReadProperty(c, "VariableBitRate");
         if (vbr is bool) return !(bool)vbr;
         return s.ConstantBitRate;
-    }
-
-    // Some settings have no Set method on VideoStream. Inside the transaction, take the
-    // stream's own configuration object for the schedule and set the property on it.
-    private void SetOnFreshConfig(VideoStream s, Guid schedule, string property, object value)
-    {
-        VideoStream fresh = Fresh(s);
-        VideoCompressionConfiguration cfg = ConfigFor(fresh, schedule);
-        if (cfg == null) return;
-        WriteProperty(cfg, property, value);
     }
 
     private void AddConnectionTypeOp(VideoStream stream, string wanted, List<Op> ops)
@@ -1166,7 +1164,13 @@ public class CameraConfigMacro : UserMacro
         WriteLog("   Streams:");
         foreach (VideoStream s in GetAllStreams(camera))
         {
-            VideoCompressionConfiguration c = s.VideoCompressions.FirstOrDefault();
+            VideoCompressionConfiguration c;
+            try { c = s.VideoCompressions.FirstOrDefault(); }
+            catch (Exception ex)
+            {
+                WriteLog("     " + s.Name + "  UNREADABLE video settings: " + (ex.InnerException ?? ex).Message);
+                continue;
+            }
             var res = GetSupportedResolutions(s);
             WriteLog("     " + s.Name + "  codec " + s.VideoCompressionAlgorithm
                 + (c != null ? string.Format(CultureInfo.InvariantCulture, ", {0}x{1}, {2} fps, quality {3}, bit rate {4}, max {5}, key frame {6} {7}",
