@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Target camera settings for the Security Center camera configuration macro.
+  Source: "VMS Configuration Standards - GENETEC" (provided by Alec, 2026-12-11).
+
+  The standards document defines ONE standard for all cameras. It does not say
+  how the STANDARD and EXTERIOR template flags differ, so both currently point
+  to the same settings. Edit a <Template> to make them differ.
+
+  Bit rates are in kbit/s. Resolution "current" means: keep the camera's current
+  resolution (interim rule: treat it as the highest supported).
+-->
+<CameraTemplates schemaVersion="1">
+
+  <!-- Applied once per Archiver role, not per camera. -->
+  <ArchiverSettings automaticCleanupDays="30" />
+
+  <!-- Applied to every camera whose manufacturer matches, whatever its template. -->
+  <CodecEnhancements>
+    <Enhancement manufacturer="Hanwha" setting="WiseStream" value="Medium" />
+    <Enhancement manufacturer="Axis" setting="ZipStream" value="Medium" />
+  </CodecEnhancements>
+
+  <Template flag="STANDARD" label="Standard">
+    <Stream role="Primary" codec="H.264" streamName="H.264 - 1">
+      <Usage>Recording</Usage>
+      <Usage>High resolution</Usage>
+      <Resolution>current</Resolution>
+      <ImageQualityPercent>80</ImageQualityPercent>
+      <ConstantBitRate>false</ConstantBitRate>
+      <!-- Max bit rate by resolution (pixels = width x height). -->
+      <MaxBitRate upToPixels="2073600">1024</MaxBitRate>   <!-- up to and including 1920x1080 -->
+      <MaxBitRate upToPixels="8294399">2048</MaxBitRate>   <!-- above 1920x1080, below 3840x2160 -->
+      <MaxBitRate>4096</MaxBitRate>                        <!-- 3840x2160 and above -->
+      <FrameRate>10</FrameRate>
+      <KeyFrameInterval unit="Images">10</KeyFrameInterval>
+      <NetworkSetting>RTSP over TCP</NetworkSetting>
+    </Stream>
+    <Stream role="Secondary" codec="H.264" streamName="H.264 - 2">
+      <Usage>Live</Usage>
+      <Usage>Low resolution</Usage>
+      <Usage>Remote</Usage>
+      <Resolution>1920x1080</Resolution> <!-- "or similar": closest at or below -->
+      <ImageQualityPercent>40</ImageQualityPercent>
+      <ConstantBitRate>false</ConstantBitRate>
+      <MaxBitRate>1024</MaxBitRate>
+      <FrameRate>8</FrameRate>
+      <KeyFrameInterval unit="Images">32</KeyFrameInterval>
+      <NetworkSetting>RTSP over TCP</NetworkSetting>
+    </Stream>
+  </Template>
+
+  <!-- Same as STANDARD until told otherwise. -->
+  <Template flag="EXTERIOR" label="Exterior" basedOn="STANDARD" />
+
+</CameraTemplates>
