@@ -70,12 +70,9 @@ public class CameraConfigMacro : UserMacro
     // Hanwha: also turn WiseStream III on when the camera supports it.
     private static readonly bool EnableWiseStreamIII = true;
 
-    // When a camera's codec/WiseStream changes, stop there for that camera and do stream usage
-    // and stream settings on the next Apply run (the unit reconfigures after a codec change).
-    private static readonly bool StopAfterHardwareChange = false;
-
-    // Only used when StopAfterHardwareChange = true: seconds to wait before re-reading the hardware (0 = don't wait).
-    private static readonly int HardwareSettleSeconds = 0;
+    // Seconds to wait after a codec/WiseStream change before setting stream usage and
+    // stream settings on the same camera (the unit reconfigures after a codec change).
+    private static readonly int HardwareSettleSeconds = 10;
 
     // Change per-stream video settings (resolution, frame rate, quality, bit rate, key frame, CBR) in Apply mode.
     private static readonly bool ApplyStreamSettings = true;
@@ -381,26 +378,15 @@ public class CameraConfigMacro : UserMacro
         List<Op> hardwareOps = PlanHardware(camera, manufacturer, templates, primaryT);
         RunOps("Hardware", hardwareOps);
 
-        if (hardwareOps.Count > 0 && StopAfterHardwareChange)
+        // After a codec change the unit reconfigures and the active stream entities change,
+        // so give it a moment, then carry on with usage and settings in this same run.
+        if (hardwareOps.Count > 0 && m_mode == "Apply" && HardwareSettleSeconds > 0)
         {
-            if (m_mode == "Apply")
-            {
-                // A codec change makes the unit reconfigure, and the active stream entities change with it.
-                // Wait, re-read what Security Center reports, and leave the rest for the next run.
-                if (HardwareSettleSeconds > 0)
-                {
-                    WriteLog("   Waiting " + HardwareSettleSeconds + " s for the unit to reconfigure...");
-                    System.Threading.Thread.Sleep(HardwareSettleSeconds * 1000);
-                }
-                WriteLog("   Hardware now reports: " + DescribeHardware(camera));
-                WriteLog("   Stream usage and stream settings skipped this run because hardware changed. Run Apply again once the camera is back online.");
-            }
-            else
-            {
-                WriteLog("   (Apply will change hardware first and do stream usage and stream settings on the next run.)");
-            }
-            return;
+            WriteLog("   Waiting " + HardwareSettleSeconds + " s for the unit to apply the hardware change...");
+            System.Threading.Thread.Sleep(HardwareSettleSeconds * 1000);
+            WriteLog("   Hardware now reports: " + DescribeHardware(camera));
         }
+        camera = (Sdk.GetEntity(camera.Guid) as Camera) ?? camera;
 
         // 2. Find the streams the standard names ("H.264 - 1", "H.264 - 2").
         List<VideoStream> all = GetAllStreams(camera);
