@@ -4,12 +4,14 @@
 // in Security Center, works out the target settings from the camera's template
 // flag (C:\CameraConfig\templates.xml), and logs or applies the changes.
 //
-// Mode parameter (set it on the macro's Default parameters in Config Tool):
+// Normal use: just run the macro. With the Mode parameter left empty it runs Apply:
+// it checks each listed camera first (stream settings readable, Macro_PreserveSettings),
+// then brings it to the standard, reads every change back and logs the result.
+//
+// Optional Mode parameter, only for troubleshooting:
+//   DryRun   - changes nothing. Logs current vs target for every setting.
 //   Discover - changes nothing. Logs each matched camera's streams, codecs,
 //              supported resolutions, network settings and WiseStream.
-//   DryRun   - (default) changes nothing. Logs current vs target for every setting.
-//   Apply    - writes the settings the macro knows how to write, reads them back,
-//              and logs changed / unchanged / failed per setting.
 //
 // Written in conservative C# (no C# 6 features) so the macro compiler accepts it.
 
@@ -52,8 +54,8 @@ public class CameraConfigMacro : UserMacro
     // Log file name: <LogFilePrefix>_<date>_<time>_<mode>.log
     private const string LogFilePrefix = "CameraConfig";
 
-    // Mode used when the Mode parameter is empty: "Discover", "DryRun" or "Apply".
-    private const string DefaultMode = "DryRun";
+    // Mode used when the Mode parameter is empty: "Apply", "DryRun" or "Discover".
+    private const string DefaultMode = "Apply";
 
     // Skip a camera when its video unit's IP doesn't match the IP in the XML.
     private static readonly bool RequireIpMatch = true;
@@ -470,6 +472,26 @@ public class CameraConfigMacro : UserMacro
 
         // 1. Hardware settings first (codec per hardware stream, WiseStream/ZipStream),
         //    because the codec decides which stream entities are active.
+        // Pre-check (what Discover used to be needed for): make sure Security Center can read the
+        // video settings of the streams the standard uses before changing anything on this camera.
+        List<VideoStream> before = GetAllStreams(camera);
+        List<string> unreadable = new List<string>();
+        foreach (StreamTemplate st in new[] { primaryT, secondaryT })
+        {
+            if (st == null) continue;
+            VideoStream vs = FindStream(before, st);
+            if (vs == null) continue;
+            try { vs.VideoCompressions.ToList(); }
+            catch (Exception ex) { unreadable.Add(vs.Name + " (" + (ex.InnerException ?? ex).Message + ")"); }
+        }
+        if (unreadable.Count > 0)
+        {
+            WriteLog("   Pre-check FAILED: Security Center can't read the video settings of " + string.Join(", ", unreadable.ToArray()) + ".");
+            WriteLog("   Nothing changed on this camera. Open its Video tab in Config Tool, re-save those streams, then run the macro again.");
+            m_failed++;
+            return;
+        }
+
         List<Op> hardwareOps = PlanHardware(camera, manufacturer, templates, primaryT);
         RunOps("Hardware", hardwareOps);
 
