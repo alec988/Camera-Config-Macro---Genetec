@@ -28,6 +28,8 @@ Genetec VMS configuration standard to each camera.
 ## What the macro applies
 
 Only cameras listed in the XML (matched by name and unit IP) are changed. All other cameras are ignored.
+A camera whose `Macro_PreserveSettings` custom field is true is never changed, even if the XML lists it.
+The macro creates that boolean camera custom field (default false) the first time it runs, in any mode.
 
 | Setting | How |
 | --- | --- |

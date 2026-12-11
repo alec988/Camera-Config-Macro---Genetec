@@ -24,6 +24,7 @@ using System.Text;
 using System.Xml;
 using Genetec.Sdk;
 using Genetec.Sdk.Entities;
+using Genetec.Sdk.Entities.CustomFields;
 using Genetec.Sdk.Entities.Video;
 using Genetec.Sdk.Entities.Video.HardwareSpecific;
 using Genetec.Sdk.Entities.Video.HardwareSpecific.Axis;
@@ -83,6 +84,10 @@ public class CameraConfigMacro : UserMacro
     // Always use Variable Bit Rate (VBR) on streams that support it; streams without VBR are logged.
     private static readonly bool AlwaysUseVariableBitRate = true;
 
+    // Camera custom field (boolean) that protects a camera: when true, the macro changes nothing
+    // on that camera even if the XML lists it. Created on Camera entities if it doesn't exist.
+    private const string PreserveFieldName = "Macro_PreserveSettings";
+
     // Change each stream's network setting (e.g. RTSP over TCP).
     private static readonly bool ApplyNetworkSetting = true;
 
@@ -105,6 +110,8 @@ public class CameraConfigMacro : UserMacro
 
     private StreamWriter m_log;
     private string m_mode;
+    private CustomField m_preserveField;
+    private ICustomFieldService m_customFields;
     private int m_planned, m_changed, m_unchanged, m_failed, m_skipped;
 
     public override void Execute()
@@ -184,6 +191,7 @@ public class CameraConfigMacro : UserMacro
         }
 
         LoadCameras();
+        m_preserveField = EnsurePreserveField();
 
         foreach (string file in inputFiles)
         {
@@ -249,6 +257,13 @@ public class CameraConfigMacro : UserMacro
             Camera camera = FindCamera(name, ip);
             if (camera == null)
             {
+                m_skipped++;
+                continue;
+            }
+
+            if (IsPreserved(camera))
+            {
+                WriteLog("   " + PreserveFieldName + " is true on this camera. No changes made.");
                 m_skipped++;
                 continue;
             }
@@ -323,6 +338,83 @@ public class CameraConfigMacro : UserMacro
             return null;
         }
         return camera;
+    }
+
+    // ---- Macro_PreserveSettings custom field ---------------------------------
+    // API as in Genetec's DAP CustomFieldSample (SystemConfiguration.CustomFieldService).
+
+    private CustomField EnsurePreserveField()
+    {
+        try
+        {
+            SystemConfiguration config = (SystemConfiguration)Sdk.GetEntity(SystemConfiguration.SystemConfigurationGuid);
+            m_customFields = config.CustomFieldService;
+
+            CustomField field = m_customFields.CustomFields.FirstOrDefault(cf =>
+                cf.EntityType == EntityType.Camera && string.Equals(cf.Name, PreserveFieldName, StringComparison.OrdinalIgnoreCase));
+            if (field != null)
+            {
+                return field;
+            }
+
+            string boolName = Enum.GetNames(typeof(CustomFieldValueType)).FirstOrDefault(n => n.IndexOf("Bool", StringComparison.OrdinalIgnoreCase) >= 0);
+            if (boolName == null)
+            {
+                WriteLog("WARNING: no boolean custom field type found; " + PreserveFieldName + " not created. Every listed camera will be processed.");
+                return null;
+            }
+
+            field = m_customFields.CreateCustomFieldBuilder()
+                .SetEntityType(EntityType.Camera)
+                .SetName(PreserveFieldName)
+                .SetValueType((CustomFieldValueType)Enum.Parse(typeof(CustomFieldValueType), boolName))
+                .SetDefaultValue(false)
+                .Build();
+
+            // Run the async call on the thread pool so it can't deadlock the macro thread.
+            ICustomFieldService service = m_customFields;
+            CustomField toAdd = field;
+            if (!System.Threading.Tasks.Task.Run(() => service.AddCustomFieldAsync(toAdd)).Wait(TimeSpan.FromSeconds(60)))
+            {
+                WriteLog("WARNING: creating custom field " + PreserveFieldName + " timed out.");
+            }
+            else
+            {
+                WriteLog("Created camera custom field " + PreserveFieldName + " (boolean, default false). This is a one-time change, made in any mode.");
+            }
+            return field;
+        }
+        catch (Exception ex)
+        {
+            WriteLog("WARNING: could not read or create custom field " + PreserveFieldName + ": " + (ex.InnerException ?? ex).Message
+                     + ". Cameras can't be protected this run, so nothing will be changed.");
+            m_preserveFieldBroken = true;
+            return null;
+        }
+    }
+
+    private bool m_preserveFieldBroken;
+
+    private bool IsPreserved(Camera camera)
+    {
+        if (m_preserveFieldBroken)
+        {
+            return true;   // safer to change nothing than to ignore a protection we couldn't read
+        }
+        if (m_preserveField == null || m_customFields == null)
+        {
+            return false;
+        }
+        object value;
+        try { value = m_customFields.GetValue(m_preserveField, camera.Guid); }
+        catch (Exception ex)
+        {
+            WriteLog("   Could not read " + PreserveFieldName + " (" + ex.Message + "). Camera skipped to be safe.");
+            return true;
+        }
+        if (value is bool) return (bool)value;
+        string text = value == null ? "" : value.ToString().Trim();
+        return text.Equals("true", StringComparison.OrdinalIgnoreCase) || text == "1";
     }
 
     private VideoUnit GetUnit(Camera camera)
