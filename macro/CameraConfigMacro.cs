@@ -70,6 +70,13 @@ public class CameraConfigMacro : UserMacro
     // Hanwha: also turn WiseStream III on when the camera supports it.
     private static readonly bool EnableWiseStreamIII = true;
 
+    // When a camera's codec/WiseStream changes, stop there for that camera and do stream usage
+    // and stream settings on the next Apply run (the unit reconfigures after a codec change).
+    private static readonly bool StopAfterHardwareChange = true;
+
+    // Seconds to wait after a hardware change before re-reading it for the log (0 = don't wait).
+    private static readonly int HardwareSettleSeconds = 30;
+
     // Change per-stream video settings (resolution, frame rate, quality, bit rate, key frame, CBR) in Apply mode.
     private static readonly bool ApplyStreamSettings = true;
 
@@ -371,7 +378,29 @@ public class CameraConfigMacro : UserMacro
 
         // 1. Hardware settings first (codec per hardware stream, WiseStream/ZipStream),
         //    because the codec decides which stream entities are active.
-        RunOps("Hardware", PlanHardware(camera, manufacturer, templates, primaryT));
+        List<Op> hardwareOps = PlanHardware(camera, manufacturer, templates, primaryT);
+        RunOps("Hardware", hardwareOps);
+
+        if (hardwareOps.Count > 0 && StopAfterHardwareChange)
+        {
+            if (m_mode == "Apply")
+            {
+                // A codec change makes the unit reconfigure, and the active stream entities change with it.
+                // Wait, re-read what Security Center reports, and leave the rest for the next run.
+                if (HardwareSettleSeconds > 0)
+                {
+                    WriteLog("   Waiting " + HardwareSettleSeconds + " s for the unit to reconfigure...");
+                    System.Threading.Thread.Sleep(HardwareSettleSeconds * 1000);
+                }
+                WriteLog("   Hardware now reports: " + DescribeHardware(camera));
+                WriteLog("   Stream usage and stream settings skipped this run because hardware changed. Run Apply again once the camera is back online.");
+            }
+            else
+            {
+                WriteLog("   (Apply will change hardware first and do stream usage and stream settings on the next run.)");
+            }
+            return;
+        }
 
         // 2. Find the streams the standard names ("H.264 - 1", "H.264 - 2").
         List<VideoStream> all = GetAllStreams(camera);
@@ -1022,7 +1051,7 @@ public class CameraConfigMacro : UserMacro
         WriteLog("   Stream usages: " + string.Join(", ", camera.StreamUsages.Select(u => u.Usage + " -> " + NameOf(u.Stream)).ToArray()));
 
         HardwareSpecificConfiguration hw = camera.GetHardwareConfiguration();
-        if (hw != null) WriteLog("   Hardware codecs: " + FormatValue(hw.CodecConfig) + (hw is HanwhaCameraConfiguration ? ", WiseStream " + ((HanwhaCameraConfiguration)hw).WiseStreamMode + ", WiseStream III " + (((HanwhaCameraConfiguration)hw).WiseStreamIIIEnabled ? "On" : "Off") : ""));
+        WriteLog("   Hardware: " + DescribeHardware(camera));
         if (camera.HardwareCapabilities != null && camera.HardwareCapabilities.CodecChangeCapabilities != null)
             WriteLog("   Codec capabilities: " + camera.HardwareCapabilities.CodecChangeCapabilities.ToString().Replace("\r", "").Replace("\n", " | "));
 
@@ -1050,6 +1079,22 @@ public class CameraConfigMacro : UserMacro
             }
             if (unit != null) DumpObject("VideoUnit", unit);
         }
+    }
+
+    private string DescribeHardware(Camera camera)
+    {
+        Camera fresh = (Sdk.GetEntity(camera.Guid) as Camera) ?? camera;
+        HardwareSpecificConfiguration hw = fresh.GetHardwareConfiguration();
+        if (hw == null) return "(no hardware configuration)";
+        string text = "codecs " + FormatValue(hw.CodecConfig);
+        HanwhaCameraConfiguration h = hw as HanwhaCameraConfiguration;
+        if (h != null)
+        {
+            text += ", WiseStream " + h.WiseStreamMode + " (options: " + string.Join(", ", Enum.GetNames(h.WiseStreamMode.GetType())) + ")"
+                  + ", WiseStream III " + (h.WiseStreamIIIEnabled ? "On" : "Off");
+        }
+        text += ", usages: " + string.Join(", ", fresh.StreamUsages.Select(u => u.Usage + " -> " + NameOf(u.Stream)).ToArray());
+        return text;
     }
 
     private string NameOf(Guid g)
