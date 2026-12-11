@@ -72,10 +72,10 @@ public class CameraConfigMacro : UserMacro
 
     // When a camera's codec/WiseStream changes, stop there for that camera and do stream usage
     // and stream settings on the next Apply run (the unit reconfigures after a codec change).
-    private static readonly bool StopAfterHardwareChange = true;
+    private static readonly bool StopAfterHardwareChange = false;
 
-    // Seconds to wait after a hardware change before re-reading it for the log (0 = don't wait).
-    private static readonly int HardwareSettleSeconds = 30;
+    // Only used when StopAfterHardwareChange = true: seconds to wait before re-reading the hardware (0 = don't wait).
+    private static readonly int HardwareSettleSeconds = 0;
 
     // Change per-stream video settings (resolution, frame rate, quality, bit rate, key frame, CBR) in Apply mode.
     private static readonly bool ApplyStreamSettings = true;
