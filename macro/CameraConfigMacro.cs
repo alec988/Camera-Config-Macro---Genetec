@@ -8,10 +8,8 @@
 // it checks each listed camera first (stream settings readable, Macro_PreserveSettings),
 // then brings it to the standard, reads every change back and logs the result.
 //
-// Optional Mode parameter, only for troubleshooting:
-//   DryRun   - changes nothing. Logs current vs target for every setting.
-//   Discover - changes nothing. Logs each matched camera's streams, codecs,
-//              supported resolutions, network settings and WiseStream.
+// Optional Mode parameter:
+//   DryRun   - changes nothing. Runs the same checks and logs current vs target for every setting.
 //
 // Written in conservative C# (no C# 6 features) so the macro compiler accepts it.
 
@@ -54,7 +52,7 @@ public class CameraConfigMacro : UserMacro
     // Log file name: <LogFilePrefix>_<date>_<time>_<mode>.log
     private const string LogFilePrefix = "CameraConfig";
 
-    // Mode used when the Mode parameter is empty: "Apply", "DryRun" or "Discover".
+    // Mode used when the Mode parameter is empty: "Apply" or "DryRun".
     private const string DefaultMode = "Apply";
 
     // Skip a camera when its video unit's IP doesn't match the IP in the XML.
@@ -97,17 +95,11 @@ public class CameraConfigMacro : UserMacro
     // false = only set the maximum allowed bit rate.
     private static readonly bool AlsoSetTargetBitRate = true;
 
-    // Discover mode: also dump every SDK property and method (long log). false = summary only.
-    private static readonly bool DiscoverFullDump = false;
-
-    // Discover mode marks SDK members whose names contain any of these words with "**".
-    private static readonly string[] DiscoverKeywords = { "resolution", "wise", "zip", "codec", "compression", "rtsp", "tcp", "transport", "network", "bitrate", "cbr", "vbr", "constant", "keyframe", "enhancement", "capabilit", "supported" };
-
     // #########################################################################
     // ##  END OF SETTINGS                                                     ##
     // #########################################################################
 
-    // Macro parameter (set in Config Tool): Discover, DryRun or Apply. Empty = DefaultMode.
+    // Macro parameter (set in Config Tool): DryRun or Apply. Empty = DefaultMode.
     public string Mode { get; set; }
 
     private StreamWriter m_log;
@@ -144,11 +136,9 @@ public class CameraConfigMacro : UserMacro
             if (m_mode == "Apply")
                 WriteLog(string.Format("Done. Changes applied: {0}  Not accepted: {1}  Skipped: {2}  Already OK: {3} section(s)",
                     m_changed, m_failed, m_skipped, m_unchanged));
-            else if (m_mode == "DryRun")
+            else
                 WriteLog(string.Format("Done (dry run, nothing changed). Changes planned: {0}  Skipped: {1}  Already OK: {2} section(s)",
                     m_planned, m_skipped, m_unchanged));
-            else
-                WriteLog("Done (discover, nothing changed).");
         }
         catch (Exception ex)
         {
@@ -437,7 +427,7 @@ public class CameraConfigMacro : UserMacro
     // =========================================================================
     // Per camera
     //
-    // SDK calls below were confirmed on Alec's 5.13 system by the Discover run
+    // SDK calls below were confirmed on Alec's 5.13 system by diagnostic runs
     // (VideoStream.SetFrameRate/SetBitRate/SetMaximumAllowedBitRate/SetConstantBitRate/
     // SetKeyFrameInterval/SetResolution, Camera.SetStreamUsage, Camera.SetHardwareConfiguration,
     // VideoStream.PreferredConnectionType) and by Genetec's documentation
@@ -461,18 +451,13 @@ public class CameraConfigMacro : UserMacro
         string manufacturer = unit != null ? unit.Manufacturer : "";
         WriteLog("   Unit: " + (unit != null ? unit.Name : "(none)") + ", " + manufacturer + " " + (unit != null ? unit.Model : ""));
 
-        if (m_mode == "Discover")
-        {
-            Discover(camera, unit);
-            return;
-        }
 
         StreamTemplate primaryT = template.GetStream("Primary");
         StreamTemplate secondaryT = template.GetStream("Secondary");
 
         // 1. Hardware settings first (codec per hardware stream, WiseStream/ZipStream),
         //    because the codec decides which stream entities are active.
-        // Pre-check (what Discover used to be needed for): make sure Security Center can read the
+        // Pre-check: make sure Security Center can read the
         // video settings of the streams the standard uses before changing anything on this camera.
         List<VideoStream> before = GetAllStreams(camera);
         List<string> unreadable = new List<string>();
@@ -1171,49 +1156,8 @@ public class CameraConfigMacro : UserMacro
     }
 
     // =========================================================================
-    // Discover mode: shows what Security Center exposes for each camera.
+    // Log helpers
     // =========================================================================
-
-    private void Discover(Camera camera, VideoUnit unit)
-    {
-        WriteLog("   Stream usages: " + string.Join(", ", camera.StreamUsages.Select(u => u.Usage + " -> " + NameOf(u.Stream)).ToArray()));
-
-        HardwareSpecificConfiguration hw = camera.GetHardwareConfiguration();
-        WriteLog("   Hardware: " + DescribeHardware(camera));
-        if (camera.HardwareCapabilities != null && camera.HardwareCapabilities.CodecChangeCapabilities != null)
-            WriteLog("   Codec capabilities: " + camera.HardwareCapabilities.CodecChangeCapabilities.ToString().Replace("\r", "").Replace("\n", " | "));
-
-        WriteLog("   Streams:");
-        foreach (VideoStream s in GetAllStreams(camera))
-        {
-            VideoCompressionConfiguration c;
-            try { c = s.VideoCompressions.FirstOrDefault(); }
-            catch (Exception ex)
-            {
-                WriteLog("     " + s.Name + "  UNREADABLE video settings: " + (ex.InnerException ?? ex).Message);
-                continue;
-            }
-            var res = GetSupportedResolutions(s);
-            WriteLog("     " + s.Name + "  codec " + s.VideoCompressionAlgorithm
-                + (c != null ? string.Format(CultureInfo.InvariantCulture, ", {0}x{1}, {2} fps, quality {3}, bit rate {4}, max {5}, key frame {6} {7}",
-                    c.ResolutionX, c.ResolutionY, c.FrameRate, c.ImageQuality, c.BitRate, ReadInt(c, "MaximumAllowedBitRate"), c.KeyframeInterval, c.KeyframeIntervalMeasure) : "")
-                + ", CBR " + s.ConstantBitRate
-                + ", network " + ReadProperty(s, "PreferredConnectionType")
-                + " (supports " + ReadProperty(s, "SupportedConnectionTypes") + ")");
-            WriteLog("       supported resolutions: " + (res.Count > 0 ? string.Join(", ", res.Select(r => r.Width + "x" + r.Height).ToArray()) : "(none reported)"));
-        }
-
-        if (DiscoverFullDump)
-        {
-            DumpObject("Camera", camera);
-            foreach (VideoStream s in GetAllStreams(camera))
-            {
-                DumpObject("VideoStream " + s.Name, s);
-                if (s.VideoCompressionCapabilities != null) DumpObject("VideoStream " + s.Name + " .VideoCompressionCapabilities", s.VideoCompressionCapabilities);
-            }
-            if (unit != null) DumpObject("VideoUnit", unit);
-        }
-    }
 
     private string DescribeHardware(Camera camera)
     {
@@ -1235,33 +1179,6 @@ public class CameraConfigMacro : UserMacro
     {
         Entity e = Sdk.GetEntity(g);
         return e != null ? e.Name : g.ToString();
-    }
-
-    private void DumpObject(string title, object obj)
-    {
-        Type type = obj.GetType();
-        WriteLog("   ---- " + title + " (" + type.FullName + ")");
-        foreach (PropertyInfo p in type.GetProperties(BindingFlags.Public | BindingFlags.Instance).OrderBy(p => p.Name))
-        {
-            if (p.GetIndexParameters().Length > 0) continue;
-            string value;
-            try { value = FormatValue(p.GetValue(obj, null)); }
-            catch (Exception ex) { value = "<error: " + (ex.InnerException ?? ex).Message + ">"; }
-            WriteLog("     " + Mark(p.Name) + p.Name + " : " + p.PropertyType.Name + (p.CanWrite ? " [writable]" : "") + " = " + value);
-        }
-        foreach (MethodInfo m in type.GetMethods(BindingFlags.Public | BindingFlags.Instance)
-                     .Where(m => !m.IsSpecialName && m.DeclaringType != typeof(object))
-                     .OrderBy(m => m.Name))
-        {
-            string args = string.Join(", ", m.GetParameters().Select(a => a.ParameterType.Name + " " + a.Name).ToArray());
-            WriteLog("     " + Mark(m.Name) + m.Name + "(" + args + ") : " + m.ReturnType.Name);
-        }
-    }
-
-    private static string Mark(string name)
-    {
-        string lower = name.ToLowerInvariant();
-        return DiscoverKeywords.Any(k => lower.Contains(k)) ? "** " : "   ";
     }
 
     private static string FormatValue(object value)
@@ -1353,18 +1270,11 @@ public class CameraConfigMacro : UserMacro
         }
     }
 
-    private static string NormalizeModeName(string mode)
-    {
-        if (string.Equals(mode, "Apply", StringComparison.OrdinalIgnoreCase)) return "Apply";
-        if (string.Equals(mode, "Discover", StringComparison.OrdinalIgnoreCase)) return "Discover";
-        return "DryRun";
-    }
-
+    // Empty = DefaultMode. Anything that isn't "Apply" runs as DryRun, so a typo never changes cameras.
     private static string NormalizeMode(string mode)
     {
-        if (string.Equals(mode, "Apply", StringComparison.OrdinalIgnoreCase)) return "Apply";
-        if (string.Equals(mode, "Discover", StringComparison.OrdinalIgnoreCase)) return "Discover";
-        return NormalizeModeName(DefaultMode);
+        if (string.IsNullOrEmpty(mode) || mode.Trim().Length == 0) mode = DefaultMode;
+        return string.Equals(mode.Trim(), "Apply", StringComparison.OrdinalIgnoreCase) ? "Apply" : "DryRun";
     }
 
     private class Change

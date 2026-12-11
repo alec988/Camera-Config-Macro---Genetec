@@ -12,7 +12,7 @@ Genetec VMS configuration standard to each camera.
 ## Setup on the server
 
 1. Create the macro in Config Tool and paste in `macro/CameraConfigMacro.cs`.
-2. Leave the `Mode` parameter empty for normal runs (Apply). Set it to `DryRun` or `Discover` only to troubleshoot.
+2. Leave the `Mode` parameter empty for normal runs (Apply). Set it to `DryRun` to preview changes.
 3. Copy `config/templates.xml` to `C:\CameraConfig\templates.xml`.
 4. Put CameraCheck XML files in `C:\CameraConfig\`. The macro creates the folder if it's missing.
 5. Run the macro. Logs are written to `C:\CameraConfig\Logs\`.
@@ -24,11 +24,8 @@ for each camera in the XML it first checks that the camera isn't protected
 (`Macro_PreserveSettings`) and that Security Center can read its stream settings, then brings it
 to the standard and reads every change back. Check the log in `C:\CameraConfig\Logs\`.
 
-Optional, for troubleshooting only (set `Mode` to one of these):
-
-- **DryRun**: changes nothing. Logs current vs target for each setting.
-- **Discover**: changes nothing. Logs each camera's streams, codecs, supported resolutions,
-  network settings and WiseStream.
+Optional: set `Mode` to **DryRun** to run the same checks and log current vs target for each
+setting without changing anything. Any other value also runs as DryRun.
 
 ## What the macro applies
 
