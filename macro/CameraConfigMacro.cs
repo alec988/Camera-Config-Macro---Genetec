@@ -80,6 +80,9 @@ public class CameraConfigMacro : UserMacro
     // Change which stream is used for Live / Recording / Remote / High and Low resolution.
     private static readonly bool ApplyStreamUsage = true;
 
+    // Always use Variable Bit Rate (VBR) on streams that support it; streams without VBR are logged.
+    private static readonly bool AlwaysUseVariableBitRate = true;
+
     // Change each stream's network setting (e.g. RTSP over TCP).
     private static readonly bool ApplyNetworkSetting = true;
 
@@ -614,17 +617,24 @@ public class CameraConfigMacro : UserMacro
             // Constant bit rate. The per-schedule setting shows up as VariableBitRate on the
             // compression configuration (VideoStream.ConstantBitRate didn't change after
             // SetConstantBitRate in the first Apply run, so it isn't used to compare).
-            if (t.ConstantBitRate.HasValue)
+            bool? wantCbr = AlwaysUseVariableBitRate ? false : t.ConstantBitRate;
+            string vbrUnavailable = (wantCbr == false) ? VbrUnavailableReason(s, c) : null;
+            if (vbrUnavailable != null)
             {
-                bool cbr = t.ConstantBitRate.Value;
+                WriteLog("   " + prefix + s.Name + ": VBR not available (" + vbrUnavailable + "). Bit rate mode left as is.");
+                m_skipped++;
+            }
+            else if (wantCbr.HasValue)
+            {
+                bool cbr = wantCbr.Value;
                 bool? currentCbr = IsCbr(c, s);
                 if (currentCbr != cbr)
                 {
                     ops.Add(new Op
                     {
-                        What = prefix + "Constant bit rate",
-                        From = currentCbr.HasValue ? (currentCbr.Value ? "On" : "Off") : "(not reported)",
-                        To = cbr ? "On" : "Off",
+                        What = prefix + "Bit rate mode",
+                        From = currentCbr.HasValue ? (currentCbr.Value ? "CBR" : "VBR") : "(not reported)",
+                        To = cbr ? "CBR" : "VBR",
                         Apply = delegate
                         {
                             s.SetConstantBitRate(schedule, cbr);
@@ -743,6 +753,26 @@ public class CameraConfigMacro : UserMacro
             }
         }
         return ops;
+    }
+
+    // Why VBR can't be used on this stream, or null if it can (as far as the SDK reports).
+    private static string VbrUnavailableReason(VideoStream s, VideoCompressionConfiguration c)
+    {
+        if (FindProperty(c, "VariableBitRate") == null) return "the stream's codec has no VBR setting";
+        object caps = ReadProperty(s, "VideoCompressionCapabilities");
+        if (caps != null)
+        {
+            foreach (PropertyInfo p in caps.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance))
+            {
+                string n = p.Name.ToLowerInvariant();
+                if (p.PropertyType == typeof(bool) && (n.Contains("variablebitrate") || n.Contains("vbr")))
+                {
+                    object v = p.GetValue(caps, null);
+                    if (v is bool && !(bool)v) return "camera reports " + p.Name + " = false";
+                }
+            }
+        }
+        return null;
     }
 
     // true = constant bit rate. Uses the configuration's VariableBitRate when it exists.
