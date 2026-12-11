@@ -84,6 +84,11 @@ public class CameraConfigMacro : UserMacro
     // Always use Variable Bit Rate (VBR) on streams that support it; streams without VBR are logged.
     private static readonly bool AlwaysUseVariableBitRate = true;
 
+    // Manufacturers whose bit rate mode the macro must NOT change. The SDK only offers
+    // "constant bit rate on/off"; on these drivers "off" becomes Best effort instead of VBR,
+    // so the mode is left as is and logged for a manual change in Config Tool.
+    private static readonly string[] KeepBitRateModeFor = { "i-PRO", "Panasonic" };
+
     // Camera custom field (boolean) that protects a camera: when true, the macro changes nothing
     // on that camera even if the XML lists it. Created on Camera entities if it doesn't exist.
     private const string PreserveFieldName = "Macro_PreserveSettings";
@@ -104,6 +109,7 @@ public class CameraConfigMacro : UserMacro
 
     private StreamWriter m_log;
     private string m_mode;
+    private string m_currentManufacturer;
     private CustomField m_preserveField;
     private ICustomFieldService m_customFields;
     private int m_planned, m_changed, m_unchanged, m_failed, m_skipped;
@@ -449,6 +455,7 @@ public class CameraConfigMacro : UserMacro
     {
         VideoUnit unit = GetUnit(camera);
         string manufacturer = unit != null ? unit.Manufacturer : "";
+        m_currentManufacturer = manufacturer;
         WriteLog("   Unit: " + (unit != null ? unit.Name : "(none)") + ", " + manufacturer + " " + (unit != null ? unit.Model : ""));
 
 
@@ -734,7 +741,17 @@ public class CameraConfigMacro : UserMacro
             // SetConstantBitRate in the first Apply run, so it isn't used to compare).
             bool? wantCbr = AlwaysUseVariableBitRate ? false : t.ConstantBitRate;
             string vbrUnavailable = (wantCbr == false) ? VbrUnavailableReason(s, c) : null;
-            if (vbrUnavailable != null)
+            if (wantCbr.HasValue && KeepBitRateModeFor.Any(m => IsManufacturer(m_currentManufacturer, m)))
+            {
+                bool? isCbr = IsCbr(c, s);
+                if (isCbr != wantCbr)
+                {
+                    WriteLog("   " + prefix + s.Name + ": bit rate mode not changed (" + m_currentManufacturer
+                             + ": the SDK can only pick Best effort, not VBR). Set VBR in Config Tool.");
+                    m_skipped++;
+                }
+            }
+            else if (vbrUnavailable != null)
             {
                 WriteLog("   " + prefix + s.Name + ": VBR not available (" + vbrUnavailable + "). Bit rate mode left as is.");
                 m_skipped++;
