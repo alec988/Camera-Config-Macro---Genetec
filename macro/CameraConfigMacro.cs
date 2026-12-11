@@ -34,13 +34,52 @@ using Genetec.Sdk.Scripting;
 
 public class CameraConfigMacro : UserMacro
 {
-    // ---- Macro parameter ---------------------------------------------------
-    public string Mode { get; set; }
+    // #########################################################################
+    // ##  SETTINGS - everything you may want to change is in this block.      ##
+    // ##  Target camera values (frame rate, bit rate, WiseStream, ...) live   ##
+    // ##  in templates.xml, not here.                                         ##
+    // #########################################################################
 
-    // ---- Fixed locations -----------------------------------------------------
+    // Folder the macro reads XML files from. Created if it doesn't exist.
     private const string RootFolder = @"C:\CameraConfig\";
+
+    // File in RootFolder holding the per-template target settings.
     private const string TemplatesFileName = "templates.xml";
+
+    // Sub-folder of RootFolder for log files. Created if it doesn't exist.
     private const string LogFolderName = "Logs";
+
+    // Log file name: <LogFilePrefix>_<date>_<time>_<mode>.log
+    private const string LogFilePrefix = "CameraConfig";
+
+    // Mode used when the Mode parameter is empty: "Discover", "DryRun" or "Apply".
+    private const string DefaultMode = "DryRun";
+
+    // Skip a camera when its video unit's IP doesn't match the IP in the XML.
+    private static readonly bool RequireIpMatch = true;
+
+    // Never raise a stream above the camera's current primary resolution
+    // (interim rule until supported resolutions can be read from Security Center).
+    private static readonly bool CapResolutionAtCurrent = true;
+
+    // Change stream codecs (e.g. H.265 -> H.264) in Apply mode.
+    private static readonly bool ApplyCodecChanges = true;
+
+    // Change WiseStream (Hanwha) / ZipStream (Axis) in Apply mode.
+    private static readonly bool ApplyCodecEnhancements = true;
+
+    // Change per-stream video settings (resolution, frame rate, quality, bit rate, key frame) in Apply mode.
+    private static readonly bool ApplyStreamSettings = true;
+
+    // Discover mode marks SDK members whose names contain any of these words with "**".
+    private static readonly string[] DiscoverKeywords = { "resolution", "wise", "zip", "codec", "compression", "rtsp", "tcp", "transport", "network", "bitrate", "cbr", "vbr", "constant", "keyframe", "enhancement", "capabilit", "supported" };
+
+    // #########################################################################
+    // ##  END OF SETTINGS                                                     ##
+    // #########################################################################
+
+    // Macro parameter (set in Config Tool): Discover, DryRun or Apply. Empty = DefaultMode.
+    public string Mode { get; set; }
 
     private StreamWriter m_log;
     private string m_mode;
@@ -56,7 +95,7 @@ public class CameraConfigMacro : UserMacro
             string logFolder = System.IO.Path.Combine(RootFolder, LogFolderName);
             System.IO.Directory.CreateDirectory(logFolder);
             string logPath = System.IO.Path.Combine(logFolder,
-                "CameraConfig_" + DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture) + "_" + m_mode + ".log");
+                LogFilePrefix + "_" + DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture) + "_" + m_mode + ".log");
             m_log = new StreamWriter(logPath, false, Encoding.UTF8);
             m_log.AutoFlush = true;
         }
@@ -250,7 +289,7 @@ public class CameraConfigMacro : UserMacro
 
         Camera camera = byName[0];
         string unitIp = GetUnitIp(camera);
-        if (!string.IsNullOrEmpty(ip) && !string.Equals(unitIp, ip, StringComparison.OrdinalIgnoreCase))
+        if (RequireIpMatch && !string.IsNullOrEmpty(ip) && !string.Equals(unitIp, ip, StringComparison.OrdinalIgnoreCase))
         {
             WriteLog("   Name matches but unit IP is " + (unitIp ?? "unknown") + ", XML says " + ip + ". Skipped to be safe.");
             return null;
@@ -372,7 +411,7 @@ public class CameraConfigMacro : UserMacro
         else if (t.Resolution != null)
         {
             targetRes = t.Resolution;
-            if (cameraMax != null && targetRes.Pixels > cameraMax.Pixels)
+            if (CapResolutionAtCurrent && cameraMax != null && targetRes.Pixels > cameraMax.Pixels)
             {
                 WriteLog("     Resolution target " + targetRes + " is above the camera's current max " + cameraMax + "; capped at " + cameraMax + ".");
                 targetRes = cameraMax;
@@ -424,6 +463,12 @@ public class CameraConfigMacro : UserMacro
             {
                 continue;
             }
+            if (!ApplyStreamSettings)
+            {
+                WriteLog(label + "Not applied (ApplyStreamSettings = false).");
+                m_skipped++;
+                continue;
+            }
 
             ApplyChanges(stream, c, changes, t.KeyFrameUnit, label);
         }
@@ -463,7 +508,7 @@ public class CameraConfigMacro : UserMacro
 
         // ---- Codec: the standard says set all streams to H.264.
         string targetCodec = primaryTemplate != null ? primaryTemplate.Codec : null;
-        if (!string.IsNullOrEmpty(targetCodec) && config.CodecConfig != null)
+        if (ApplyCodecChanges && !string.IsNullOrEmpty(targetCodec) && config.CodecConfig != null)
         {
             Array codecs = config.CodecConfig;
             IList supportedByStream = caps != null && caps.CodecChangeCapabilities != null
@@ -506,7 +551,7 @@ public class CameraConfigMacro : UserMacro
         CodecEnhancement wise = FindEnhancement(templates, "WiseStream");
         HanwhaCameraCapabilities hanwhaCaps = caps as HanwhaCameraCapabilities;
         HanwhaCameraConfiguration hanwha = config as HanwhaCameraConfiguration;
-        if (wise != null && IsManufacturer(manufacturer, wise.Manufacturer))
+        if (ApplyCodecEnhancements && wise != null && IsManufacturer(manufacturer, wise.Manufacturer))
         {
             if (hanwhaCaps == null || hanwha == null || !hanwhaCaps.WiseStreamSupported)
             {
@@ -520,7 +565,7 @@ public class CameraConfigMacro : UserMacro
 
         // ---- ZipStream: Axis only. The DAP sample doesn't show a ZipStream property, so look for one.
         CodecEnhancement zip = FindEnhancement(templates, "ZipStream");
-        if (zip != null && IsManufacturer(manufacturer, zip.Manufacturer))
+        if (ApplyCodecEnhancements && zip != null && IsManufacturer(manufacturer, zip.Manufacturer))
         {
             PropertyInfo zipProp = config.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance)
                 .FirstOrDefault(p => p.Name.IndexOf("ZipStream", StringComparison.OrdinalIgnoreCase) >= 0 && p.PropertyType.IsEnum);
@@ -752,7 +797,6 @@ public class CameraConfigMacro : UserMacro
     // Discover mode: dump what the SDK exposes, so the next version can use it.
     // =========================================================================
 
-    private static readonly string[] Interesting = { "resolution", "wise", "zip", "codec", "compression", "rtsp", "tcp", "transport", "network", "bitrate", "cbr", "vbr", "constant", "keyframe", "enhancement", "capabilit", "supported" };
 
     private void Discover(Camera camera, VideoUnit unit, List<VideoStream> streams)
     {
@@ -804,7 +848,7 @@ public class CameraConfigMacro : UserMacro
     private static string Mark(string name)
     {
         string lower = name.ToLowerInvariant();
-        return Interesting.Any(k => lower.Contains(k)) ? "** " : "   ";
+        return DiscoverKeywords.Any(k => lower.Contains(k)) ? "** " : "   ";
     }
 
     private static string FormatValue(object value)
@@ -888,11 +932,18 @@ public class CameraConfigMacro : UserMacro
         }
     }
 
-    private static string NormalizeMode(string mode)
+    private static string NormalizeModeName(string mode)
     {
         if (string.Equals(mode, "Apply", StringComparison.OrdinalIgnoreCase)) return "Apply";
         if (string.Equals(mode, "Discover", StringComparison.OrdinalIgnoreCase)) return "Discover";
         return "DryRun";
+    }
+
+    private static string NormalizeMode(string mode)
+    {
+        if (string.Equals(mode, "Apply", StringComparison.OrdinalIgnoreCase)) return "Apply";
+        if (string.Equals(mode, "Discover", StringComparison.OrdinalIgnoreCase)) return "Discover";
+        return NormalizeModeName(DefaultMode);
     }
 
     private class Change
