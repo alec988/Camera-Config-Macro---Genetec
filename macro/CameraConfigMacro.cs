@@ -621,15 +621,24 @@ public class CameraConfigMacro : UserMacro
             if (kbps.HasValue)
             {
                 int max = kbps.Value;
-                if (c.MaximumAllowedBitRate != max)
+                // MaximumAllowedBitRate only exists on some codec configurations (H.264 yes, H.265 no),
+                // so it is read by name.
+                int? currentMax = ReadInt(c, "MaximumAllowedBitRate");
+                if (currentMax != max)
                 {
                     ops.Add(new Op
                     {
                         What = prefix + "Maximum bit rate",
-                        From = c.MaximumAllowedBitRate + " kbit/s",
+                        From = currentMax.HasValue ? currentMax + " kbit/s" : "(not reported)",
                         To = max + " kbit/s",
                         Apply = delegate { s.SetMaximumAllowedBitRate(schedule, max); },
-                        Check = delegate { VideoCompressionConfiguration a = ConfigFor(Fresh(s), schedule); return a != null && a.MaximumAllowedBitRate == max; }
+                        Check = delegate
+                        {
+                            VideoCompressionConfiguration a = ConfigFor(Fresh(s), schedule);
+                            if (a == null) return false;
+                            int? now = ReadInt(a, "MaximumAllowedBitRate");
+                            return !now.HasValue || now.Value == max;   // can't verify when the codec doesn't report it
+                        }
                     });
                 }
                 if (AlsoSetTargetBitRate && c.BitRate != max)
@@ -958,7 +967,7 @@ public class CameraConfigMacro : UserMacro
             var res = GetSupportedResolutions(s);
             WriteLog("     " + s.Name + "  codec " + s.VideoCompressionAlgorithm
                 + (c != null ? string.Format(CultureInfo.InvariantCulture, ", {0}x{1}, {2} fps, quality {3}, bit rate {4}, max {5}, key frame {6} {7}",
-                    c.ResolutionX, c.ResolutionY, c.FrameRate, c.ImageQuality, c.BitRate, c.MaximumAllowedBitRate, c.KeyframeInterval, c.KeyframeIntervalMeasure) : "")
+                    c.ResolutionX, c.ResolutionY, c.FrameRate, c.ImageQuality, c.BitRate, ReadInt(c, "MaximumAllowedBitRate"), c.KeyframeInterval, c.KeyframeIntervalMeasure) : "")
                 + ", CBR " + s.ConstantBitRate
                 + ", network " + ReadProperty(s, "PreferredConnectionType")
                 + " (supports " + ReadProperty(s, "SupportedConnectionTypes") + ")");
@@ -1036,6 +1045,14 @@ public class CameraConfigMacro : UserMacro
     {
         return obj.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance)
             .FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase) && p.GetIndexParameters().Length == 0);
+    }
+
+    private static int? ReadInt(object obj, string name)
+    {
+        object v = ReadProperty(obj, name);
+        if (v == null) return null;
+        try { return Convert.ToInt32(v, CultureInfo.InvariantCulture); }
+        catch { return null; }
     }
 
     private static object ReadProperty(object obj, string name)
