@@ -67,6 +67,9 @@ public class CameraConfigMacro : UserMacro
     // Change WiseStream (Hanwha) / ZipStream (Axis) in Apply mode.
     private static readonly bool ApplyCodecEnhancements = true;
 
+    // Hanwha: also turn WiseStream III on when the camera supports it.
+    private static readonly bool EnableWiseStreamIII = true;
+
     // Change per-stream video settings (resolution, frame rate, quality, bit rate, key frame, CBR) in Apply mode.
     private static readonly bool ApplyStreamSettings = true;
 
@@ -348,6 +351,7 @@ public class CameraConfigMacro : UserMacro
         public string To;
         public System.Action Apply;
         public Func<bool> Check;
+        public Func<string> Now;   // optional: current value after Apply, for the log
     }
 
     private void ProcessCamera(Camera camera, Template template, TemplateSet templates)
@@ -429,7 +433,13 @@ public class CameraConfigMacro : UserMacro
             try { ok = op.Check(); }
             catch { ok = false; }
             if (ok) { m_changed++; }
-            else { m_failed++; WriteLog("     NOT ACCEPTED: " + op.What + " (wanted " + op.To + ")"); }
+            else
+            {
+                m_failed++;
+                string now = null;
+                try { if (op.Now != null) now = op.Now(); } catch { }
+                WriteLog("     NOT ACCEPTED: " + op.What + " (wanted " + op.To + (now != null ? ", Security Center now reports " + now : "") + ")");
+            }
         }
         WriteLog("     Applied " + ops.Count + " change(s).");
     }
@@ -586,18 +596,29 @@ public class CameraConfigMacro : UserMacro
                 m_skipped++;
             }
 
-            // Constant bit rate (stream level property, set per schedule).
-            if (t.ConstantBitRate.HasValue && s.ConstantBitRate != t.ConstantBitRate.Value)
+            // Constant bit rate. The per-schedule setting shows up as VariableBitRate on the
+            // compression configuration (VideoStream.ConstantBitRate didn't change after
+            // SetConstantBitRate in the first Apply run, so it isn't used to compare).
+            if (t.ConstantBitRate.HasValue)
             {
                 bool cbr = t.ConstantBitRate.Value;
-                ops.Add(new Op
+                bool? currentCbr = IsCbr(c, s);
+                if (currentCbr != cbr)
                 {
-                    What = prefix + "Constant bit rate",
-                    From = s.ConstantBitRate ? "On" : "Off",
-                    To = cbr ? "On" : "Off",
-                    Apply = delegate { s.SetConstantBitRate(schedule, cbr); },
-                    Check = delegate { return Fresh(s).ConstantBitRate == cbr; }
-                });
+                    ops.Add(new Op
+                    {
+                        What = prefix + "Constant bit rate",
+                        From = currentCbr.HasValue ? (currentCbr.Value ? "On" : "Off") : "(not reported)",
+                        To = cbr ? "On" : "Off",
+                        Apply = delegate
+                        {
+                            s.SetConstantBitRate(schedule, cbr);
+                            SetOnFreshConfig(s, schedule, "VariableBitRate", !cbr);
+                        },
+                        Check = delegate { VideoCompressionConfiguration a = ConfigFor(Fresh(s), schedule); return a != null && IsCbr(a, Fresh(s)) == cbr; },
+                        Now = delegate { VideoCompressionConfiguration a = ConfigFor(Fresh(s), schedule); return "VariableBitRate=" + ReadProperty(a, "VariableBitRate") + ", stream ConstantBitRate=" + Fresh(s).ConstantBitRate; }
+                    });
+                }
             }
 
             if (t.FrameRate.HasValue && c.FrameRate != t.FrameRate.Value)
@@ -631,7 +652,12 @@ public class CameraConfigMacro : UserMacro
                         What = prefix + "Maximum bit rate",
                         From = currentMax.HasValue ? currentMax + " kbit/s" : "(not reported)",
                         To = max + " kbit/s",
-                        Apply = delegate { s.SetMaximumAllowedBitRate(schedule, max); },
+                        Apply = delegate
+                        {
+                            s.SetMaximumAllowedBitRate(schedule, max);
+                            SetOnFreshConfig(s, schedule, "MaximumAllowedBitRate", max);
+                        },
+                        Now = delegate { return ReadInt(ConfigFor(Fresh(s), schedule), "MaximumAllowedBitRate") + " kbit/s"; },
                         Check = delegate
                         {
                             VideoCompressionConfiguration a = ConfigFor(Fresh(s), schedule);
@@ -690,18 +716,36 @@ public class CameraConfigMacro : UserMacro
             if (t.ImageQuality.HasValue && c.ImageQuality != t.ImageQuality.Value)
             {
                 int q = t.ImageQuality.Value;
-                VideoCompressionConfiguration cfg = c;
                 ops.Add(new Op
                 {
                     What = prefix + "Image quality",
                     From = c.ImageQuality + " %",
                     To = q + " %",
-                    Apply = delegate { cfg.ImageQuality = q; },
-                    Check = delegate { VideoCompressionConfiguration a = ConfigFor(Fresh(s), schedule); return a != null && a.ImageQuality == q; }
+                    Apply = delegate { SetOnFreshConfig(s, schedule, "ImageQuality", q); },
+                    Check = delegate { VideoCompressionConfiguration a = ConfigFor(Fresh(s), schedule); return a != null && a.ImageQuality == q; },
+                    Now = delegate { VideoCompressionConfiguration a = ConfigFor(Fresh(s), schedule); return a != null ? a.ImageQuality + " %" : "?"; }
                 });
             }
         }
         return ops;
+    }
+
+    // true = constant bit rate. Uses the configuration's VariableBitRate when it exists.
+    private static bool? IsCbr(VideoCompressionConfiguration c, VideoStream s)
+    {
+        object vbr = ReadProperty(c, "VariableBitRate");
+        if (vbr is bool) return !(bool)vbr;
+        return s.ConstantBitRate;
+    }
+
+    // Some settings have no Set method on VideoStream. Inside the transaction, take the
+    // stream's own configuration object for the schedule and set the property on it.
+    private void SetOnFreshConfig(VideoStream s, Guid schedule, string property, object value)
+    {
+        VideoStream fresh = Fresh(s);
+        VideoCompressionConfiguration cfg = ConfigFor(fresh, schedule);
+        if (cfg == null) return;
+        WriteProperty(cfg, property, value);
     }
 
     private void AddConnectionTypeOp(VideoStream stream, string wanted, List<Op> ops)
@@ -848,6 +892,7 @@ public class CameraConfigMacro : UserMacro
         // WiseStream: Hanwha only, Medium whenever supported.
         CodecEnhancement wise = FindEnhancement(templates, "WiseStream");
         object wiseTarget = null;
+        bool enableWise3 = false;
         if (ApplyCodecEnhancements && wise != null && IsManufacturer(manufacturer, wise.Manufacturer))
         {
             HanwhaCameraCapabilities hc = caps as HanwhaCameraCapabilities;
@@ -877,6 +922,25 @@ public class CameraConfigMacro : UserMacro
                         });
                     }
                     else wiseTarget = null;
+                }
+
+                // "Turn it on": enable WiseStream III when the camera supports it.
+                if (EnableWiseStreamIII && hc.WiseStreamIIISupported && !hw.WiseStreamIIIEnabled)
+                {
+                    enableWise3 = true;
+                    anyChange = true;
+                    ops.Add(new Op
+                    {
+                        What = "WiseStream III",
+                        From = "Off",
+                        To = "On",
+                        Apply = delegate { },
+                        Check = delegate { HanwhaCameraConfiguration a = camera.GetHardwareConfiguration() as HanwhaCameraConfiguration; return a != null && a.WiseStreamIIIEnabled; }
+                    });
+                }
+                else if (EnableWiseStreamIII && !hc.WiseStreamIIISupported)
+                {
+                    WriteLog("   WiseStream III: not supported by this camera (WiseStream mode is still set).");
                 }
             }
         }
@@ -913,7 +977,7 @@ public class CameraConfigMacro : UserMacro
         if (anyChange && ops.Count > 0)
         {
             // All hardware changes go through one SetHardwareConfiguration call, attached to the first op.
-            object[] ct = codecTargets; object wt = wiseTarget; PropertyInfo zp = zipProp; object zt = zipTarget;
+            object[] ct = codecTargets; object wt = wiseTarget; PropertyInfo zp = zipProp; object zt = zipTarget; bool w3 = enableWise3;
             ops[0].Apply = delegate
             {
                 HardwareSpecificConfiguration cfg = camera.GetHardwareConfiguration();
@@ -922,6 +986,8 @@ public class CameraConfigMacro : UserMacro
                         if (ct[i] != null) cfg.CodecConfig.SetValue(ct[i], i);
                 if (wt != null && cfg is HanwhaCameraConfiguration)
                     FindProperty(cfg, "WiseStreamMode").SetValue(cfg, wt, null);
+                if (w3 && cfg is HanwhaCameraConfiguration)
+                    ((HanwhaCameraConfiguration)cfg).WiseStreamIIIEnabled = true;
                 if (zp != null && zt != null) zp.SetValue(cfg, zt, null);
                 camera.SetHardwareConfiguration(cfg);
             };
@@ -956,7 +1022,7 @@ public class CameraConfigMacro : UserMacro
         WriteLog("   Stream usages: " + string.Join(", ", camera.StreamUsages.Select(u => u.Usage + " -> " + NameOf(u.Stream)).ToArray()));
 
         HardwareSpecificConfiguration hw = camera.GetHardwareConfiguration();
-        if (hw != null) WriteLog("   Hardware codecs: " + FormatValue(hw.CodecConfig) + (hw is HanwhaCameraConfiguration ? ", WiseStream " + ((HanwhaCameraConfiguration)hw).WiseStreamMode : ""));
+        if (hw != null) WriteLog("   Hardware codecs: " + FormatValue(hw.CodecConfig) + (hw is HanwhaCameraConfiguration ? ", WiseStream " + ((HanwhaCameraConfiguration)hw).WiseStreamMode + ", WiseStream III " + (((HanwhaCameraConfiguration)hw).WiseStreamIIIEnabled ? "On" : "Off") : ""));
         if (camera.HardwareCapabilities != null && camera.HardwareCapabilities.CodecChangeCapabilities != null)
             WriteLog("   Codec capabilities: " + camera.HardwareCapabilities.CodecChangeCapabilities.ToString().Replace("\r", "").Replace("\n", " | "));
 
