@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CameraTemplateBatch schemaVersion="1" producer="CameraCheck" sourceFile="Camera configuration 12_11_2026 2_47_37 PM.csv" importedCameras="2" importedStreams="2" exportedCameras="2" exportedStreams="2">
+  <Camera templateFlag="STANDARD" templateLabel="Standard">
+    <Match name="Test Camera 01" owner="Archiver" ipAddress="172.30.0.172" />
+    <Streams>
+      <Stream index="1" sourceRecord="2">
+        <SourceValues>
+          <Field name="Camera">Test Camera 01</Field>
+          <Field name="Owner">Archiver</Field>
+          <Field name="Resolution">1920x1080</Field>
+          <Field name="Image quality">100 %</Field>
+          <Field name="Frame rate">15 fps</Field>
+          <Field name="Stream usage">Live/Recording/Remote/Low resolution/High resolution</Field>
+          <Field name="Network setting">Same as unit</Field>
+          <Field name="Bit rate">4.1 Mbit/s</Field>
+          <Field name="Stream">H.264 - 1</Field>
+          <Field name="Key frame interval">1 Seconds</Field>
+          <Field name="Primary recording mode">Continuous</Field>
+          <Field name="Type">PTZ</Field>
+          <Field name="Streaming schedule">Always</Field>
+          <Field name="Manufacturer">i-PRO/Panasonic</Field>
+          <Field name="Product type">WV-S65302-Z2</Field>
+          <Field name="Area path">/Test Camera 01</Field>
+          <Field name="Boost quality on event recording">Off</Field>
+          <Field name="Boost quality on manual recording">Off</Field>
+          <Field name="Description"></Field>
+          <Field name="Edge transfer">No</Field>
+          <Field name="Firmware version">2.85</Field>
+          <Field name="IP address">172.30.0.172</Field>
+          <Field name="Logical ID">1</Field>
+          <Field name="Motion detection">Unit</Field>
+          <Field name="Multicast address">224.16.17.33</Field>
+          <Field name="Multicast port">47806</Field>
+          <Field name="Primary archiving stream usage">Recording</Field>
+          <Field name="Primary retention period">7 days</Field>
+          <Field name="Privacy protection">Off</Field>
+          <Field name="Secondary archiving stream usage">&apos;-</Field>
+          <Field name="Secondary recording mode">&apos;-</Field>
+          <Field name="Secondary retention period">&apos;-</Field>
+          <Field name="Tertiary archiving stream usage">&apos;-</Field>
+          <Field name="Tertiary recording mode">&apos;-</Field>
+          <Field name="Tertiary retention period">&apos;-</Field>
+          <Field name="Time to record after detected motion">10</Field>
+          <Field name="Time to record before an event">4</Field>
+        </SourceValues>
+      </Stream>
+    </Streams>
+  </Camera>
+  <Camera templateFlag="EXTERIOR" templateLabel="Exterior">
+    <Match name="Test Camera 02" owner="Archiver" ipAddress="172.30.0.145" />
+    <Streams>
+      <Stream index="1" sourceRecord="3">
+        <SourceValues>
+          <Field name="Camera">Test Camera 02</Field>
+          <Field name="Owner">Archiver</Field>
+          <Field name="Resolution">3840x2160</Field>
+          <Field name="Image quality">80 %</Field>
+          <Field name="Frame rate">15 fps</Field>
+          <Field name="Stream usage">Live/Recording/Remote/Low resolution/High resolution</Field>
+          <Field name="Network setting">Best available</Field>
+          <Field name="Bit rate">4.1 Mbit/s</Field>
+          <Field name="Stream">H.265/HEVC - 1</Field>
+          <Field name="Key frame interval">60 Images</Field>
+          <Field name="Primary recording mode">Continuous</Field>
+          <Field name="Type">Fixed</Field>
+          <Field name="Streaming schedule">Always</Field>
+          <Field name="Manufacturer">Hanwha Techwin</Field>
+          <Field name="Product type">QNV-C9011R</Field>
+          <Field name="Area path">/Test Camera 02</Field>
+          <Field name="Boost quality on event recording">Off</Field>
+          <Field name="Boost quality on manual recording">Off</Field>
+          <Field name="Description"></Field>
+          <Field name="Edge transfer">No</Field>
+          <Field name="Firmware version">2.21.10_20230908_R182</Field>
+          <Field name="IP address">172.30.0.145</Field>
+          <Field name="Logical ID">2</Field>
+          <Field name="Motion detection">Off</Field>
+          <Field name="Multicast address">224.16.17.46</Field>
+          <Field name="Multicast port">47806</Field>
+          <Field name="Primary archiving stream usage">Recording</Field>
+          <Field name="Primary retention period">7 days</Field>
+          <Field name="Privacy protection">Off</Field>
+          <Field name="Secondary archiving stream usage">&apos;-</Field>
+          <Field name="Secondary recording mode">&apos;-</Field>
+          <Field name="Secondary retention period">&apos;-</Field>
+          <Field name="Tertiary archiving stream usage">&apos;-</Field>
+          <Field name="Tertiary recording mode">&apos;-</Field>
+          <Field name="Tertiary retention period">&apos;-</Field>
+          <Field name="Time to record after detected motion">10</Field>
+          <Field name="Time to record before an event">4</Field>
+        </SourceValues>
+      </Stream>
+    </Streams>
+  </Camera>
+</CameraTemplateBatch>
